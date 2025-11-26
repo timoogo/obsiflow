@@ -1,0 +1,284 @@
+import fs from "fs/promises";
+import path from "path";
+import matter from "gray-matter";
+import { getCardTemplate, getAddonTemplate } from "./templates";
+import workspaces from "@/workspaces.json";
+import crypto from "crypto";
+
+// Helper to get project base path
+function getProjectAbsPath(projectId: string): string {
+  const exampleWorkspace = workspaces.find((ws) => ws.name === "Example");
+  if (!exampleWorkspace) {
+    throw new Error("Workspace 'Example' not found in workspaces.json");
+  }
+  return path.join(process.cwd(), exampleWorkspace.path, projectId);
+}
+
+/**
+ * Resolves the absolute path of a card from its project-relative path.
+ * @param projectId - The ID of the project.
+ * @param relativeCardPath - e.g., "todo/task-abc.md" or "_invalid/bug-def.md"
+ * @returns The full, absolute path to the card file.
+ */
+function getAbsCardPath(projectId: string, relativeCardPath: string): string {
+  const projectAbsPath = getProjectAbsPath(projectId);
+  return path.join(projectAbsPath, relativeCardPath);
+}
+
+// Helper to update _sys fields
+function updateSysFields(data: any, columnId?: string) {
+  if (!data._sys) {
+    data._sys = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+  }
+  data._sys.updatedAt = new Date().toISOString();
+  data._sys.lastEditor = {
+    source: "ui",
+    at: new Date().toISOString(),
+  };
+  if (columnId) {
+    data._sys.lastColumn = columnId;
+  }
+}
+
+/**
+ * Renames a card file on the filesystem.
+ * @param projectId - The ID of the project.
+ * @param relativeCardPath - The current relative path of the card.
+ * @param newName - The new name for the card, without extension.
+ */
+export async function renameCardFile(
+  projectId: string,
+  relativeCardPath: string,
+  newName: string
+): Promise<void> {
+  const absPath = getAbsCardPath(projectId, relativeCardPath);
+  const dir = path.dirname(absPath);
+  const fileExtension = path.extname(absPath); // Ensure to keep the original extension, typically .md
+  const newPath = path.join(dir, `${newName}${fileExtension}`);
+  await fs.rename(absPath, newPath);
+}
+
+/**
+ * Moves a card file to a different column directory.
+ * @param projectId - The ID of the project.
+ * @param relativeCardPath - The current relative path of the card.
+ * @param targetColumnId - The ID of the destination column.
+ */
+export async function moveCardFile(
+  projectId: string,
+  relativeCardPath: string,
+  targetColumnId: string
+): Promise<void> {
+  const absPath = getAbsCardPath(projectId, relativeCardPath);
+  const projectAbsPath = getProjectAbsPath(projectId);
+
+  const isCoreColumn = ["todo", "doing", "done"].includes(targetColumnId);
+  // Construct target directory relative to project path
+  const targetDirRelative = isCoreColumn
+    ? targetColumnId
+    : path.join("_extras", targetColumnId);
+  const targetAbsDir = path.join(projectAbsPath, targetDirRelative);
+
+  const newPath = path.join(targetAbsDir, path.basename(absPath));
+
+  // Update _sys.lastColumn in the file before moving
+  const fileContent = await fs.readFile(absPath, "utf-8");
+  const { data, content } = matter(fileContent);
+  updateSysFields(data, targetColumnId);
+  const newFileContent = matter.stringify(content, data);
+  await fs.writeFile(absPath, newFileContent);
+
+  // Ensure target directory exists before moving
+  await fs.mkdir(targetAbsDir, { recursive: true });
+  // Move the file
+  await fs.rename(absPath, newPath);
+}
+
+/**
+ * Restores an invalid card to its original column.
+ * @param projectId - The ID of the project.
+ * @param invalidCardPath - The relative path of the card in the _invalid directory.
+ */
+export async function restoreInvalidCardFile(
+  projectId: string,
+  invalidCardPath: string
+): Promise<void> {
+  const absPath = getAbsCardPath(projectId, invalidCardPath);
+  const fileContent = await fs.readFile(absPath, "utf-8");
+  const { data } = matter(fileContent);
+
+  if (!data._trace?.from) {
+    throw new Error("Card does not have a '_trace.from' path to restore to.");
+  }
+
+  const destinationPath = getAbsCardPath(projectId, data._trace.from);
+  await fs.mkdir(path.dirname(destinationPath), { recursive: true });
+  await fs.rename(absPath, destinationPath);
+}
+
+/**
+ * Permanently deletes a card file.
+ * @param projectId - The ID of the project.
+ * @param relativeCardPath - The relative path of the card to delete.
+ */
+export async function deleteCardFile(
+  projectId: string,
+  relativeCardPath: string
+): Promise<void> {
+  const absPath = getAbsCardPath(projectId, relativeCardPath);
+  await fs.unlink(absPath);
+}
+
+/**
+ * Creates a new card file.
+ * @param projectId - The ID of the project.
+ * @param columnId - The ID of the column where the card will be created.
+ * @param type - The type of the card (e.g., "task", "bug").
+ * @param title - Optional initial title for the card.
+ * @param content - Optional initial content for the card.
+ */
+export async function createCard(
+  projectId: string,
+  columnId: string,
+  type: string,
+  title?: string,
+  content?: string
+): Promise<void> {
+  const projectAbsPath = getProjectAbsPath(projectId);
+
+  // Resolve column directory path
+  const isCoreColumn = ["todo", "doing", "done"].includes(columnId);
+  const columnDirRelative = isCoreColumn
+    ? columnId
+    : path.join("_extras", columnId);
+  const columnAbsPath = path.join(projectAbsPath, columnDirRelative);
+
+  // Ensure column directory exists
+  await fs.mkdir(columnAbsPath, { recursive: true });
+
+  // Get template content
+  const templateContent = await getCardTemplate(type, projectAbsPath);
+  const { data, content: templateBody } = matter(templateContent);
+
+  // Inject provided title and content
+  data.type = type; // Ensure type is correct even if template overrides
+  if (title) data.title = title;
+  
+  const finalContent = content ?? templateBody; // Use provided content, else template body
+
+  // Generate sys fields
+  updateSysFields(data, columnId);
+  data._sys.id = crypto.randomUUID(); // Explicitly set for new card
+
+  // Generate file name: <type>-<shortid>.md
+  const shortId = data._sys.id.substring(0, 8);
+  const fileName = `${type}-${shortId}.md`;
+  const newCardAbsPath = path.join(columnAbsPath, fileName);
+
+  // Write the new card file
+  const fileContent = matter.stringify(finalContent, data);
+  await fs.writeFile(newCardAbsPath, fileContent);
+}
+
+/**
+ * Updates an existing card file's title and/or content.
+ * @param projectId - The ID of the project.
+ * @param relativeCardPath - The relative path of the card to update.
+ * @param title - Optional new title for the card.
+ * @param content - Optional new content for the card.
+ */
+export async function updateCard(
+  projectId: string,
+  relativeCardPath: string,
+  title?: string,
+  content?: string
+): Promise<void> {
+  const absPath = getAbsCardPath(projectId, relativeCardPath);
+
+  const fileContent = await fs.readFile(absPath, "utf-8");
+  const { data, content: existingContent } = matter(fileContent);
+
+  if (title !== undefined) data.title = title;
+  const finalContent = content !== undefined ? content : existingContent;
+
+  updateSysFields(data); // Update updatedAt and lastEditor
+
+  const newFileContent = matter.stringify(finalContent, data);
+  await fs.writeFile(absPath, newFileContent);
+}
+
+/**
+ * Appends an addon template to an existing card's content.
+ * @param projectId - The ID of the project.
+ * @param relativeCardPath - The relative path of the card to update.
+ * @param addonName - The name of the addon to append.
+ */
+export async function addAddonToCard(
+  projectId: string,
+  relativeCardPath: string,
+  addonName: string
+): Promise<void> {
+  const absPath = getAbsCardPath(projectId, relativeCardPath);
+  const projectAbsPath = getProjectAbsPath(projectId);
+
+  const fileContent = await fs.readFile(absPath, "utf-8");
+  const { data, content: existingContent } = matter(fileContent);
+
+  const addonTemplateContent = await getAddonTemplate(
+    addonName,
+    projectAbsPath
+  );
+
+  const newContent = `${existingContent.trim()}
+
+${addonTemplateContent.trim()}
+`;
+
+  updateSysFields(data); // Update updatedAt and lastEditor
+
+  const newFileContent = matter.stringify(newContent, data);
+  await fs.writeFile(absPath, newFileContent);
+}
+
+/**
+ * Removes an addon's content from an existing card.
+ * @param projectId - The ID of the project.
+ * @param relativeCardPath - The relative path of the card to update.
+ * @param addonName - The name of the addon to remove.
+ */
+export async function removeAddonFromCard(
+  projectId: string,
+  relativeCardPath: string,
+  addonName: string
+): Promise<void> {
+  const absPath = getAbsCardPath(projectId, relativeCardPath);
+
+  const fileContent = await fs.readFile(absPath, "utf-8");
+  const { data, content: existingContent } = matter(fileContent);
+
+  let newContent = existingContent;
+
+  switch (addonName) {
+    case "meeting-notes":
+      newContent = newContent.replace(/\n*## Notes de réunion\n[\s\S]*?(?=\n## |\n# |$)/, "").trim();
+      break;
+    case "checklist":
+      newContent = newContent.replace(/\n*## Checklist\n[\s\S]*?(?=\n## |\n# |$)/, "").trim();
+      break;
+    case "meta-dates":
+        // This is a placeholder, as the actual template for "meta-dates" would define its header.
+        // Based on lib/vault/templates.ts, the fallback is just "## name"
+      newContent = newContent.replace(/\n*## Dates \(Meta\)\n[\s\S]*?(?=\n## |\n# |$)/, "").trim();
+      break;
+    default:
+      throw new Error(`Unknown addon: ${addonName}`);
+  }
+
+  updateSysFields(data); // Update updatedAt and lastEditor
+
+  const newFileContent = matter.stringify(newContent, data);
+  await fs.writeFile(absPath, newFileContent);
+}
