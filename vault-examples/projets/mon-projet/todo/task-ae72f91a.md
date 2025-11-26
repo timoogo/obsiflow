@@ -23,10 +23,10 @@ type: task
 _sys:
   id: 274e1c75-ee5c-475a-bcc0-5e18dbbb8495
   createdAt: '2025-11-26T00:39:18.981Z'
-  updatedAt: '2025-11-26T00:44:21.466Z'
+  updatedAt: '2025-11-26T16:34:39.896Z'
   lastEditor:
     source: ui
-    at: '2025-11-26T00:44:21.466Z'
+    at: '2025-11-26T16:34:39.896Z'
 ---
 Implémenter un endpoint /api/board qui renvoie un BoardDTO mocké pour le POC.
 
@@ -61,3 +61,27 @@ Implémenter un endpoint /api/board qui renvoie un BoardDTO mocké pour le POC.
 
 ### Points discutés
 - ...
+
+## Checklist
+- [ ] Item 1
+- [ ] Item 2
+
+## Checklist
+- [ ] Item 1
+- [ ] Item 2
+
+## Checklist
+- [ ] Item 1
+- [ ] Item 2
+
+## Checklist
+- [ ] Item 1
+- [ ] Item 2
+
+## Checklist
+- [ ] Item 1
+- [ ] Item 2
+
+## Checklist
+- [ ] Item 1
+- [ ] Item 2

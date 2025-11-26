@@ -5,6 +5,7 @@ import {
   useMemo,
   useState,
   useCallback,
+  useRef,
   type FormEvent,
 } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
@@ -20,6 +21,14 @@ import {
   ContextMenuSubContent,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
+import {
+  FileCode2,
+  FileType2,
+  LayoutDashboard,
+  Layers3,
+  Route as RouteIcon,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
 type Card = BoardDTO["cards"][string];
 
@@ -34,6 +43,26 @@ type ChecklistNode = {
 type ParsedChecklist = {
   nodes: ChecklistNode[];
   extras: string;
+};
+
+type OutlineEntry = {
+  name: string;
+  kind: string;
+  startLine: number;
+  endLine: number;
+  children: OutlineEntry[];
+};
+
+type FileContext = {
+  alias: string;
+  linesCount: number;
+  outline: OutlineEntry[];
+};
+
+type FileSuggestion = {
+  alias: string;
+  icon: LucideIcon;
+  group: string;
 };
 
 const generateId = () =>
@@ -241,6 +270,64 @@ function flattenNodes(
   return result;
 }
 
+function OutlineList({
+  entries,
+  depth = 0,
+}: {
+  entries: OutlineEntry[];
+  depth?: number;
+}) {
+  if (!entries.length) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        Aucun symbole détecté.
+      </p>
+    );
+  }
+
+  return (
+    <ul className={depth === 0 ? "space-y-1" : "space-y-1 pl-3"}>
+      {entries.map((entry) => (
+        <li key={`${entry.name}-${entry.startLine}`} className="text-sm">
+          <div className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-muted/60">
+            <span className="font-medium">{entry.name}</span>
+            <span className="text-xs text-muted-foreground">
+              {entry.kind.replace(/Declaration$/, "")} · L{entry.startLine}‑
+              {entry.endLine}
+            </span>
+          </div>
+          {entry.children.length > 0 && (
+            <OutlineList entries={entry.children} depth={depth + 1} />
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function getFileIcon(alias: string) {
+  const normalized = alias.toLowerCase();
+
+  if (normalized.includes("/route") || normalized.includes("/api/")) {
+    return { icon: RouteIcon, label: "Routes" };
+  }
+  if (normalized.includes("layout")) {
+    return { icon: Layers3, label: "Layouts" };
+  }
+  if (normalized.includes("page")) {
+    return { icon: LayoutDashboard, label: "Pages" };
+  }
+  if (
+    normalized.includes("types") ||
+    normalized.endsWith(".d.ts") ||
+    normalized.includes("/types/")
+  ) {
+    return { icon: FileType2, label: "Types" };
+  }
+
+  return { icon: FileCode2, label: "Fichiers" };
+}
+
 export type CardDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -270,6 +357,17 @@ export function CardDialog({
   const [expandedNotes, setExpandedNotes] = useState<Set<string>>(
     () => new Set()
   );
+  const [fileContexts, setFileContexts] = useState<FileContext[]>([]);
+  const [activeFileContext, setActiveFileContext] = useState<string | null>(
+    null
+  );
+  const [showFileContextForm, setShowFileContextForm] = useState(false);
+  const [fileContextInput, setFileContextInput] = useState("@");
+  const [isFileContextLoading, setIsFileContextLoading] = useState(false);
+  const [fileContextError, setFileContextError] = useState<string | null>(null);
+  const [fileSuggestions, setFileSuggestions] = useState<FileSuggestion[]>([]);
+  const [isSuggestionsLoading, setIsSuggestionsLoading] = useState(false);
+  const suggestionsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setTitle(card?.yaml?.title ?? "");
@@ -281,7 +379,72 @@ export function CardDialog({
     setShowDescriptionEditor(false);
     setNewChecklistItem("");
     setExpandedNotes(new Set());
+    setFileContexts([]);
+    setActiveFileContext(null);
+    setShowFileContextForm(false);
+    setFileContextInput("@");
+    setFileContextError(null);
+    setFileSuggestions([]);
+    setIsSuggestionsLoading(false);
+    suggestionsAbortRef.current?.abort();
   }, [card]);
+
+  useEffect(() => {
+    if (!showFileContextForm) {
+      suggestionsAbortRef.current?.abort();
+      setFileSuggestions([]);
+      setIsSuggestionsLoading(false);
+      return;
+    }
+
+    const query = fileContextInput.trim();
+    if (query.length < 2) {
+      suggestionsAbortRef.current?.abort();
+      setFileSuggestions([]);
+      setIsSuggestionsLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    suggestionsAbortRef.current?.abort();
+    suggestionsAbortRef.current = controller;
+    setIsSuggestionsLoading(true);
+
+    fetch("/api/files/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+      signal: controller.signal,
+    })
+      .then((response) => response.json())
+      .then((payload) => {
+        if (payload?.success) {
+          const mapped: FileSuggestion[] = (payload.matches ?? []).map(
+            (alias: string) => {
+              const { icon, label } = getFileIcon(alias);
+              return { alias, icon, group: label };
+            }
+          );
+          setFileSuggestions(mapped);
+        } else {
+          setFileSuggestions([]);
+        }
+      })
+      .catch((error) => {
+        if (error.name === "AbortError") return;
+        console.error("[files/search]", error);
+        setFileSuggestions([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsSuggestionsLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [fileContextInput, showFileContextForm]);
 
   const finalContent = useMemo(() => {
     const checklistMarkdown = stringifyChecklist(checklist);
@@ -289,6 +452,21 @@ export function CardDialog({
       .filter((segment) => segment.length > 0)
       .join("\n\n");
   }, [checklist, extraNotes]);
+
+  const activeFileContextData = useMemo(() => {
+    if (fileContexts.length === 0) return null;
+    if (activeFileContext) {
+      return (
+        fileContexts.find((ctx) => ctx.alias === activeFileContext) ??
+        fileContexts[0]
+      );
+    }
+    return fileContexts[0];
+  }, [activeFileContext, fileContexts]);
+  const activeFileIcon = useMemo(() => {
+    if (!activeFileContextData) return null;
+    return getFileIcon(activeFileContextData.alias);
+  }, [activeFileContextData]);
 
   const disabled = !card || !projectId || isSaving || isAddonLoading;
 
@@ -368,6 +546,54 @@ export function CardDialog({
       }
     },
     [card, projectId, onAddonAdded]
+  );
+
+  const handleAddFileContext = useCallback(
+    async (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const alias = fileContextInput.trim();
+      if (!alias.startsWith("@")) {
+        setFileContextError("L’alias doit commencer par @");
+        return;
+      }
+
+      setIsFileContextLoading(true);
+      setFileContextError(null);
+      try {
+        const response = await fetch("/api/files/context", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: alias }),
+        });
+        const payload = await response.json();
+        if (!response.ok || payload?.success === false) {
+          throw new Error(payload?.error ?? "Lecture du fichier impossible");
+        }
+
+        setFileContexts((prev) => {
+          const filtered = prev.filter((ctx) => ctx.alias !== payload.alias);
+          const next = [
+            ...filtered,
+            {
+              alias: payload.alias,
+              linesCount: payload.linesCount,
+              outline: payload.outline ?? [],
+            },
+          ];
+          setActiveFileContext(payload.alias);
+          return next;
+        });
+        setFileContextInput("@");
+        setShowFileContextForm(false);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Erreur inconnue";
+        setFileContextError(message);
+      } finally {
+        setIsFileContextLoading(false);
+      }
+    },
+    [fileContextInput]
   );
 
   const handleChecklistSubmit = useCallback(
@@ -610,6 +836,138 @@ export function CardDialog({
                       />
                     </div>
                   )}
+
+                  {showFileContextForm && (
+                    <div className="rounded border bg-muted/20 p-3">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        Ajouter un contexte fichier
+                      </p>
+                      <form
+                        className="mt-2 flex flex-col gap-2 sm:flex-row"
+                        onSubmit={handleAddFileContext}
+                      >
+                        <div className="relative flex-1">
+                          <input
+                            type="text"
+                            className="w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                            placeholder="@app/board/page.tsx"
+                            value={fileContextInput}
+                            onChange={(event) =>
+                              setFileContextInput(event.target.value)
+                            }
+                            disabled={isFileContextLoading}
+                          />
+                          {showFileContextForm &&
+                            fileContextInput.trim().length >= 2 && (
+                              <div className="absolute left-0 right-0 top-full z-10 mt-1 rounded-md border bg-background text-sm shadow">
+                                {isSuggestionsLoading ? (
+                                  <p className="px-3 py-2 text-xs text-muted-foreground">
+                                    Recherche…
+                                  </p>
+                                ) : fileSuggestions.length === 0 ? (
+                                  <p className="px-3 py-2 text-xs text-muted-foreground">
+                                    Aucun fichier correspondant
+                                  </p>
+                                ) : (
+                                  Object.entries(
+                                    fileSuggestions.reduce(
+                                      (acc, suggestion) => {
+                                        acc[suggestion.group] ??= [];
+                                        acc[suggestion.group].push(suggestion);
+                                        return acc;
+                                      },
+                                      {} as Record<string, FileSuggestion[]>
+                                    )
+                                  ).map(([group, suggestions]) => (
+                                    <div key={group} className="border-b last:border-b-0">
+                                      <p className="px-3 pt-2 text-xs font-semibold uppercase text-muted-foreground">
+                                        {group}
+                                      </p>
+                                      {suggestions.map((suggestion) => (
+                                        <button
+                                          type="button"
+                                          key={suggestion.alias}
+                                          className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted"
+                                          onMouseDown={(event) => {
+                                            event.preventDefault();
+                                            setFileContextInput(suggestion.alias);
+                                            setFileSuggestions([]);
+                                          }}
+                                        >
+                                          <suggestion.icon className="h-3.5 w-3.5 text-muted-foreground" />
+                                          <span>{suggestion.alias}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                        </div>
+                        <button
+                          type="submit"
+                          className="rounded bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+                          disabled={isFileContextLoading}
+                        >
+                          {isFileContextLoading ? "Analyse…" : "Ajouter"}
+                        </button>
+                      </form>
+                      {fileContextError && (
+                        <p className="mt-2 text-xs text-destructive">
+                          {fileContextError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {fileContexts.length > 0 && activeFileContextData && (
+                    <div className="rounded border bg-muted/20 p-3">
+                      <div className="flex flex-col gap-3">
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                            Contexte fichiers
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                            {fileContexts.map((ctx) => {
+                              const { icon: Icon } = getFileIcon(ctx.alias);
+                              const isActive =
+                                ctx.alias === activeFileContextData.alias;
+                              return (
+                                <button
+                                  key={ctx.alias}
+                                  type="button"
+                                  className={`rounded border px-2 py-1 font-medium transition ${
+                                    isActive
+                                      ? "border-primary bg-primary/10 text-primary"
+                                      : "border-muted-foreground/40 text-muted-foreground hover:border-primary/50"
+                                  }`}
+                                  onClick={() => setActiveFileContext(ctx.alias)}
+                                >
+                                  <Icon className="mr-1 inline-block h-3 w-3" />
+                                  {ctx.alias}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="rounded border bg-background/80 p-3 text-sm">
+                          <p className="flex items-center gap-2 font-semibold">
+                            {activeFileIcon ? (
+                              <activeFileIcon.icon className="h-4 w-4 text-primary" />
+                            ) : null}
+                            {activeFileContextData.alias}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {activeFileContextData.linesCount} lignes
+                          </p>
+                          <div className="mt-2 max-h-48 overflow-y-auto rounded border bg-background px-2 py-2">
+                            <OutlineList entries={activeFileContextData.outline} />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </section>
 
                 <aside className="lg:w-72 lg:flex-shrink-0">
@@ -645,6 +1003,15 @@ export function CardDialog({
                         {showDescriptionEditor
                           ? "Masquer la description"
                           : "Ajouter un textarea"}
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border bg-background px-3 py-2 text-sm font-medium transition hover:bg-muted"
+                        onClick={() => setShowFileContextForm((prev) => !prev)}
+                      >
+                        {showFileContextForm
+                          ? "Fermer le contexte fichier"
+                          : "Ajouter un contexte fichier"}
                       </button>
                       <button
                         type="button"
