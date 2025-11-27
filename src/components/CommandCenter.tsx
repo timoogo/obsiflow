@@ -19,11 +19,11 @@ import { useCommandCenterStore } from "@/store/command-center.store";
 import { Eye, Link2, Plus, Search } from "lucide-react";
 import { openCardFromCommand } from "@/command/command.board.helpers";
 
-const SCOPE_ORDER: CommandScope[] = ["board", "card", "global"];
+const SCOPE_ORDER: CommandScope[] = ["card", "board", "global"];
 const SCOPE_LABELS: Record<CommandScope, string> = {
-  board: "Board",
-  card: "Card",
-  global: "Global",
+  board: "Actions du board",
+  card: "Actions de la card",
+  global: "Actions globales",
 };
 
 function getIconForAction(action: CommandAction) {
@@ -62,6 +62,7 @@ function CommandCenter() {
     currentBoardId,
     activeCardId,
     currentTemplateId,
+    cardActionHandlers,
     mode,
     searchableCards,
     open,
@@ -78,8 +79,9 @@ function CommandCenter() {
       currentBoardId,
       activeCardId,
       currentTemplateId,
+      cardActionHandlers,
     }),
-    [context, currentProjectId, currentBoardId, activeCardId, currentTemplateId]
+    [context, currentProjectId, currentBoardId, activeCardId, currentTemplateId, cardActionHandlers],
   );
 
   const actions = useMemo(
@@ -166,8 +168,15 @@ function CommandCenter() {
                   <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
                     {getIconForAction(action)}
                   </span>
-                  <div className="flex flex-col">
-                    <span className="text-sm font-medium">{action.label}</span>
+                  <div className="flex flex-1 flex-col">
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-sm font-medium">{action.label}</span>
+                      {action.shortcut && (
+                        <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                          {action.shortcut}
+                        </span>
+                      )}
+                    </div>
                     {action.description && (
                       <span className="text-xs text-muted-foreground">
                         {action.description}

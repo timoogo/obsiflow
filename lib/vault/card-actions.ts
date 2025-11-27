@@ -244,19 +244,27 @@ export async function updateCard(
   projectId: string,
   relativeCardPath: string,
   title?: string,
-  content?: string
+  content?: string,
+  metadata?: Record<string, unknown>,
 ): Promise<void> {
   const absPath = getAbsCardPath(projectId, relativeCardPath);
 
   const fileContent = await fs.readFile(absPath, "utf-8");
   const { data, content: existingContent } = matter(fileContent);
 
-  if (title !== undefined) data.title = title;
+  const nextData = {
+    ...data,
+    ...(metadata ?? {}),
+  };
+
+  if (title !== undefined) {
+    nextData.title = title;
+  }
   const finalContent = content !== undefined ? content : existingContent;
 
-  updateSysFields(data); // Update updatedAt and lastEditor
+  updateSysFields(nextData); // Update updatedAt and lastEditor
 
-  const newFileContent = matter.stringify(finalContent, data);
+  const newFileContent = matter.stringify(finalContent, nextData);
   await fs.writeFile(absPath, newFileContent);
 }
 

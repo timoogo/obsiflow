@@ -134,7 +134,7 @@ export default function BoardPageClient({
       },
       { replace: true },
     );
-  }, [projectId, selectedBranchName, updateQueryParams]);
+  }, [projectId, searchParams, selectedBranchName, updateQueryParams]);
 
   useEffect(() => {
     if (!selectedBranchName) return;

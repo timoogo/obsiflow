@@ -2,17 +2,18 @@
 
 import { create } from "zustand";
 
-import type { CommandContext, SearchableCard } from "@/command/command.types";
+import type { CardActionHandlers, CommandContext, SearchableCard } from "@/command/command.types";
 
 type CommandMode = "default" | "card-search";
 
 type CommandCenterState = {
-  isOpen: boolean;
+  registerCardActionHandlers: (handlers: CardActionHandlers | null) => void;  isOpen: boolean;
   context: CommandContext;
   currentProjectId: string | null;
   currentBoardId: string | null;
   activeCardId: string | null;
   currentTemplateId: string | null;
+  cardActionHandlers: CardActionHandlers | null;
 
   mode: CommandMode;
   searchableCards: SearchableCard[];
@@ -36,6 +37,7 @@ const useCommandCenterStore = create<CommandCenterState>((set) => ({
   currentBoardId: null,
   activeCardId: null,
   currentTemplateId: null,
+  cardActionHandlers: null,
 
   mode: "default",
   searchableCards: [],
@@ -78,6 +80,8 @@ const useCommandCenterStore = create<CommandCenterState>((set) => ({
       activeCardId: null,
       currentTemplateId: null,
     }),
+
+  registerCardActionHandlers: (handlers: any) => set({ cardActionHandlers: handlers }),
 
   enterCardSearchMode: (cards) =>
     set({

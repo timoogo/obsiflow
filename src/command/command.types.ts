@@ -1,12 +1,13 @@
+import type { ReactNode } from "react";
+
 type CommandScopeDefinition = "global" | "board" | "card";
 type CommandContextDefinition = "none" | "board" | "card";
 
 type CommandVisualKindDefinition =
-  | "create"   // +  (Plus)
-  | "open"     // 👁 (Eye)
-  | "search"   // 🔍 (Search)
-  | "external" // 🔗 (Link)
-  ;
+  | "create" // +  (Plus)
+  | "open" // 👁 (Eye)
+  | "search" // 🔍 (Search)
+  | "external"; // 🔗 (Link)
 
 type CommandExecutionContextDefinition = {
   context: CommandContextDefinition;
@@ -14,16 +15,20 @@ type CommandExecutionContextDefinition = {
   currentBoardId: string | null;
   activeCardId: string | null;
   currentTemplateId: string | null;
+  cardActionHandlers?: CardActionHandlers | null;
 };
 
 type CommandActionDefinition = {
   id: string;
   label: string;
+  group: string;
   description?: string;
   scope: CommandScopeDefinition;
   keywords?: string[];
   autoClose?: boolean;
-  kind?: CommandVisualKindDefinition; // <-- ici
+  kind?: CommandVisualKindDefinition;
+  shortcut?: string;
+  icon?: ReactNode;
   run: (
     executionContext: CommandExecutionContextDefinition
   ) => void | Promise<void>;
@@ -36,9 +41,22 @@ type SearchableCardDefinition = {
   columnName?: string | null;
 };
 
+type CardActionHandlers = {
+  isInsideModule: boolean;
+  isMetadataVisible: boolean;
+  toggleInsideModule: () => void;
+  addChecklist: () => void;
+  addMeetingNotes: () => void;
+  addTextarea: () => void;
+  addFileContext: () => void;
+  toggleMetadata: () => void;
+  saveTemplate: () => Promise<void> | void;
+};
+
 export type CommandScope = CommandScopeDefinition;
 export type CommandContext = CommandContextDefinition;
 export type CommandExecutionContext = CommandExecutionContextDefinition;
 export type CommandVisualKind = CommandVisualKindDefinition;
 export type CommandAction = CommandActionDefinition;
 export type SearchableCard = SearchableCardDefinition;
+export type { CardActionHandlers };

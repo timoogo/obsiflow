@@ -319,8 +319,8 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         onOpenChange={handleDialogChange}
         card={selectedCard}
         projectId={projectId}
+        boardId={board?.branchName ?? null}
         onSaved={reloadBoard}
-        onAddonAdded={reloadBoard}
       />
     </div>
   );

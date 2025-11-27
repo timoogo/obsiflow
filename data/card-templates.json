@@ -1,0 +1,43 @@
+[
+  {
+    "id": "test-1764284361010",
+    "templateName": "test2",
+    "projectId": "therese-v3",
+    "boardId": "feat/harmonisation-site-v1",
+    "modules": [
+      {
+        "id": "3b6889fc-9871-4b75-9415-3332a4cc347e",
+        "kind": "checklist",
+        "section": "Checklist",
+        "config": {
+          "items": []
+        }
+      },
+      {
+        "id": "ce412948-f03f-46b4-bfa4-baffd996e66d",
+        "kind": "notesGroup",
+        "section": "Notes de réunion",
+        "children": [
+          {
+            "id": "fbda4fdb-c07f-4884-b014-12be47b76f06",
+            "kind": "checklist",
+            "section": "Points à aborder",
+            "config": {
+              "items": []
+            }
+          },
+          {
+            "id": "0552723e-e133-48cf-a866-533a64775bb5",
+            "kind": "textarea",
+            "section": "Compte-rendu",
+            "config": {
+              "content": ""
+            }
+          }
+        ]
+      }
+    ],
+    "content": "## Checklist\n\n## Notes de réunion\n\n## Points à aborder\n\n## Compte-rendu",
+    "createdAt": "2025-11-27T22:59:21.010Z"
+  }
+]

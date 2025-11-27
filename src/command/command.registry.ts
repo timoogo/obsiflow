@@ -5,6 +5,7 @@ import type {
 } from "@/command/command.types";
 
 import { getBoardActions } from "@/command/command.actions.board";
+import { getCardActions } from "@/command/command.actions.card";
 
 const globalActions: CommandAction[] = [
   {
@@ -13,6 +14,7 @@ const globalActions: CommandAction[] = [
     description: "Bientôt: recherche dans tous les boards et templates.",
     scope: "global",
     kind: "search",
+    group: "Actions globales",
     run: (executionContext) => {
       console.log("[CommandCenter] search_everywhere", {
         context: executionContext.context,
@@ -25,6 +27,7 @@ const globalActions: CommandAction[] = [
     description: "Lien vers les guides ObsiFlow.",
     scope: "global",
     kind: "open",
+    group: "Actions globales",
     run: () => {
       console.log("[CommandCenter] open_docs");
     },
@@ -41,16 +44,21 @@ function groupActionsByScope(actions: CommandAction[]): Partial<Record<CommandSc
 }
 
 function getAvailableActions(executionContext: CommandExecutionContext): CommandAction[] {
+  if (executionContext.context === "none") {
+    return [...globalActions];
+  }
+
   const scopedActions: CommandAction[] = [];
+
+  if (executionContext.context === "card") {
+    scopedActions.push(...getCardActions(executionContext));
+  }
+
   if (executionContext.context === "board" || executionContext.context === "card") {
     scopedActions.push(...getBoardActions());
   }
 
   scopedActions.push(...globalActions);
-
-  if (executionContext.context === "none") {
-    return [...globalActions];
-  }
 
   return scopedActions;
 }
