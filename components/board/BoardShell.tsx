@@ -1,23 +1,23 @@
 "use client";
 
 import { useMemo, useState, useCallback, useEffect } from "react";
-import type { BoardDTO } from "@/lib/vault/types";
+import type { BoardWithContext } from "@/lib/server/board/types";
 import BoardHeader from "./BoardHeader";
 import BoardColumns from "./BoardColumns";
 import { CardDialog } from "@/app/board/CardDialog";
 
-type RawCard = BoardDTO["cards"][string];
+type RawCard = BoardWithContext["cards"][string];
 export type CardView = RawCard & {
   displayTitle: string;
   descriptionPreview: string;
 };
-type ColumnView = BoardDTO["columns"][string] & {
+type ColumnView = BoardWithContext["columns"][string] & {
   label: string;
   cards: CardView[];
 };
 
 export type BoardShellProps = {
-  initialBoard: BoardDTO | null;
+  initialBoard: BoardWithContext | null;
 };
 
 function getCardTitle(card: RawCard): string {
@@ -52,7 +52,7 @@ function getCardExcerpt(card: RawCard): string {
 }
 
 export default function BoardShell({ initialBoard }: BoardShellProps) {
-  const [board, setBoard] = useState<BoardDTO | null>(initialBoard);
+  const [board, setBoard] = useState<BoardWithContext | null>(initialBoard);
   const [selectedCard, setSelectedCard] = useState<CardView | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -113,14 +113,23 @@ export default function BoardShell({ initialBoard }: BoardShellProps) {
   }, [board]);
 
   const reloadBoard = useCallback(async () => {
+    if (!board) {
+      throw new Error("Board not loaded");
+    }
     setIsReloading(true);
     setActionError(null);
     try {
-      const response = await fetch("/api/board", { cache: "no-store" });
+      const params = new URLSearchParams({
+        projectId: board.projectId,
+        branch: board.branchName,
+      });
+      const response = await fetch(`/api/board?${params.toString()}`, {
+        cache: "no-store",
+      });
       if (!response.ok) {
         throw new Error("Impossible de recharger le board");
       }
-      const payload = (await response.json()) as BoardDTO;
+      const payload = (await response.json()) as BoardWithContext;
       setBoard(payload);
     } catch (error) {
       const message =
@@ -131,7 +140,7 @@ export default function BoardShell({ initialBoard }: BoardShellProps) {
     } finally {
       setIsReloading(false);
     }
-  }, []);
+  }, [board]);
 
   const mutateBoard = useCallback(
     async (endpoint: string, body: Record<string, string>) => {

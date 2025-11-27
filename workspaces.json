@@ -1,6 +1,7 @@
 [
   {
-    "name": "Example",
-    "path": "./vault-examples/projets"
+    "id": "therese-v3",
+    "label": "therese-gaultier.com-v3",
+    "settingsPath": "/home/timogo/Documents/obsiflow-vaults/therese-gaultier.com-v3/_global_settings.md"
   }
 ]
