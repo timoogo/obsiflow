@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState, useCallback, useEffect } from "react";
+import { useMemo, useState, useCallback, useEffect, useRef } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { BoardWithContext } from "@/lib/server/board/types";
 import BoardHeader from "./BoardHeader";
 import BoardColumns from "./BoardColumns";
@@ -18,6 +19,7 @@ type ColumnView = BoardWithContext["columns"][string] & {
 
 export type BoardShellProps = {
   initialBoard: BoardWithContext | null;
+  requestedCardId?: string | null;
 };
 
 function getCardTitle(card: RawCard): string {
@@ -51,19 +53,46 @@ function getCardExcerpt(card: RawCard): string {
   return lines.slice(1, 4).join(" ");
 }
 
-export default function BoardShell({ initialBoard }: BoardShellProps) {
+export default function BoardShell({ initialBoard, requestedCardId }: BoardShellProps) {
   const [board, setBoard] = useState<BoardWithContext | null>(initialBoard);
   const [selectedCard, setSelectedCard] = useState<CardView | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isMutating, setIsMutating] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
+  const autoOpenCardIdRef = useRef<string | null>(null);
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
 
   useEffect(() => {
     setBoard(initialBoard);
   }, [initialBoard]);
 
   const projectId = board?.projectId ?? null;
+  const branchName = board?.branchName ?? null;
+
+  const updateQueryParams = useCallback(
+    (patch: Record<string, string | null>, options?: { replace?: boolean }) => {
+      if (!pathname) return;
+      const params = new URLSearchParams(searchParams.toString());
+      Object.entries(patch).forEach(([key, value]) => {
+        if (value === null || value === undefined || value === "") {
+          params.delete(key);
+        } else {
+          params.set(key, value);
+        }
+      });
+      const query = params.toString();
+      const url = query ? `${pathname}?${query}` : pathname;
+      if (options?.replace) {
+        router.replace(url);
+      } else {
+        router.push(url);
+      }
+    },
+    [pathname, router, searchParams],
+  );
 
   const columns = useMemo<ColumnView[]>(() => {
     if (!board) return [];
@@ -176,17 +205,62 @@ export default function BoardShell({ initialBoard }: BoardShellProps) {
     [projectId, reloadBoard]
   );
 
-  const handleOpenCard = useCallback((card: CardView) => {
-    setSelectedCard(card);
-    setIsDialogOpen(true);
-  }, []);
+  const openCard = useCallback(
+    (card: CardView, shouldUpdateUrl: boolean) => {
+      setSelectedCard(card);
+      setIsDialogOpen(true);
+      if (!shouldUpdateUrl) {
+        return;
+      }
+      if (!projectId || !branchName) {
+        return;
+      }
+      updateQueryParams({
+        projectId,
+        branch: branchName,
+        card: card.id,
+      });
+    },
+    [branchName, projectId, updateQueryParams],
+  );
 
-  const handleDialogChange = useCallback((open: boolean) => {
-    setIsDialogOpen(open);
-    if (!open) {
-      setSelectedCard(null);
+  const handleOpenCard = useCallback(
+    (card: CardView) => {
+      openCard(card, true);
+    },
+    [openCard],
+  );
+
+  const handleDialogChange = useCallback(
+    (open: boolean) => {
+      setIsDialogOpen(open);
+      if (!open) {
+        setSelectedCard(null);
+        updateQueryParams(
+          {
+            card: null,
+          },
+          { replace: true },
+        );
+      }
+    },
+    [updateQueryParams],
+  );
+
+  useEffect(() => {
+    if (!requestedCardId) {
+      autoOpenCardIdRef.current = null;
+      return;
     }
-  }, []);
+    if (autoOpenCardIdRef.current === requestedCardId) {
+      return;
+    }
+    const targetCard = flatNodes.find((card) => card.id === requestedCardId);
+    if (targetCard) {
+      autoOpenCardIdRef.current = requestedCardId;
+      openCard(targetCard, false);
+    }
+  }, [requestedCardId, flatNodes, openCard]);
 
   const handleMoveCard = useCallback(
     async (card: CardView, targetColumnId: string) => {

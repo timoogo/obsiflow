@@ -3,6 +3,7 @@ import Script from "next/script";
 import { Geist, Geist_Mono } from "next/font/google";
 
 import { ThemeToggle } from "@/components/theme-toggle";
+import { CommandCenter } from "@/components/CommandCenter";
 
 import "./globals.css";
 
@@ -60,6 +61,7 @@ export default function RootLayout({
             <ThemeToggle />
           </div>
         </div>
+        <CommandCenter />
         {children}
       </body>
     </html>

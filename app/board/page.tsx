@@ -21,19 +21,42 @@ function resolveDefaultProjectId(): string {
   );
 }
 
-const PROJECT_ID = resolveDefaultProjectId();
+type BoardPageProps = {
+  searchParams?: {
+    projectId?: string;
+    branch?: string;
+  };
+};
 
-export default async function BoardPage() {
-  const { defaultBranch } = await getProjectSettings(PROJECT_ID);
-  const branches = await listBranches(PROJECT_ID);
-  const fallbackBranch =
-    branches.find((branch) => branch.branchName === defaultBranch)?.branchName ??
-    branches[0]?.branchName ??
+export default async function BoardPage({ searchParams }: BoardPageProps) {
+  const fallbackProjectId = resolveDefaultProjectId();
+  let projectId = searchParams?.projectId ?? fallbackProjectId;
+  let settings;
+  try {
+    settings = await getProjectSettings(projectId);
+  } catch (error) {
+    console.warn("[BoardPage] Invalid projectId, fallback to default.", {
+      requested: projectId,
+      error,
+    });
+    projectId = fallbackProjectId;
+    settings = await getProjectSettings(projectId);
+  }
+
+  const branches = await listBranches(projectId);
+  const branchNames = branches.map((branch) => branch.branchName);
+  const defaultBranch = settings.defaultBranch;
+  const branchFromParams = searchParams?.branch;
+  const initialBranch =
+    (branchFromParams && branchNames.includes(branchFromParams)
+      ? branchFromParams
+      : null) ??
+    (branchNames.includes(defaultBranch) ? defaultBranch : branchNames[0]) ??
     defaultBranch;
 
   let initialBoard: BoardWithContext | null = null;
   try {
-    const context = await buildBranchContext(PROJECT_ID, fallbackBranch);
+    const context = await buildBranchContext(projectId, initialBranch);
     initialBoard = await loadBoardForBranch(context);
   } catch (error) {
     console.error("[BoardPage] Failed to load initial board:", error);
@@ -41,8 +64,8 @@ export default async function BoardPage() {
 
   return (
     <BoardPageClient
-      projectId={PROJECT_ID}
-      defaultBranch={fallbackBranch}
+      projectId={projectId}
+      initialBranch={initialBranch}
       branches={branches}
       initialBoard={initialBoard}
     />

@@ -1,28 +1,107 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  usePathname,
+  useRouter,
+  useSearchParams,
+} from "next/navigation";
+
 import BoardShell from "@/components/board/BoardShell";
 import type { BoardWithContext, BranchInfo } from "@/lib/server/board/types";
+import { useCommandCenterStore } from "@/store/command-center.store";
 
 type BoardPageClientProps = {
   projectId: string;
-  defaultBranch: string;
+  initialBranch: string;
   branches: BranchInfo[];
   initialBoard: BoardWithContext | null;
 };
 
 export default function BoardPageClient({
   projectId,
-  defaultBranch,
+  initialBranch,
   branches,
   initialBoard,
 }: BoardPageClientProps) {
-  const [selectedBranchName, setSelectedBranchName] = useState(defaultBranch);
+  const [selectedBranchName, setSelectedBranchName] = useState(initialBranch);
   const [boardData, setBoardData] = useState<BoardWithContext | null>(initialBoard);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [requestedCardId, setRequestedCardId] = useState<string | null>(null);
   const initialized = useRef(false);
   const initialBranchRef = useRef(initialBoard?.branchName ?? null);
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+
+  const setBoardContext = useCommandCenterStore((state) => state.setBoardContext);
+  const clearCommandContext = useCommandCenterStore((state) => state.clearContext);
+
+  const updateQueryParams = useCallback(
+    (patch: Record<string, string | null>, options?: { replace?: boolean }) => {
+      if (!pathname) return;
+      const params = new URLSearchParams(searchParams.toString());
+      Object.entries(patch).forEach(([key, value]) => {
+        if (value === null || value === undefined || value === "") {
+          params.delete(key);
+        } else {
+          params.set(key, value);
+        }
+      });
+      const query = params.toString();
+      const url = query ? `${pathname}?${query}` : pathname;
+      if (options?.replace) {
+        router.replace(url);
+      } else {
+        router.push(url);
+      }
+    },
+    [pathname, router, searchParams],
+  );
+
+  const deriveCardIdFromParams = useCallback(() => {
+    const cardParam = searchParams.get("card");
+    if (!cardParam) return null;
+    const projectParam = searchParams.get("projectId");
+    if (projectParam && projectParam !== projectId) {
+      return null;
+    }
+    const branchParam = searchParams.get("branch");
+    if (branchParam && branchParam !== selectedBranchName) {
+      return null;
+    }
+    return cardParam;
+  }, [projectId, searchParams, selectedBranchName]);
+
+  useEffect(() => {
+    setRequestedCardId(deriveCardIdFromParams());
+  }, [deriveCardIdFromParams]);
+
+  useEffect(() => {
+    const handler = (
+      event: Event,
+    ) => {
+      const detail =
+        (event as CustomEvent<{
+          cardId?: string;
+          projectId?: string;
+          boardId?: string;
+        }>).detail;
+      if (!detail) return;
+      if (detail.projectId && detail.projectId !== projectId) {
+        return;
+      }
+      if (detail.boardId && detail.boardId !== selectedBranchName) {
+        return;
+      }
+      setRequestedCardId(detail.cardId ?? null);
+    };
+    window.addEventListener("obsiflow:command-card-request", handler);
+    return () => {
+      window.removeEventListener("obsiflow:command-card-request", handler);
+    };
+  }, [projectId, selectedBranchName]);
 
   useEffect(() => {
     setBoardData(initialBoard);
@@ -30,8 +109,40 @@ export default function BoardPageClient({
   }, [initialBoard]);
 
   useEffect(() => {
+    setBoardContext(projectId, selectedBranchName);
+  }, [projectId, selectedBranchName, setBoardContext]);
+
+  useEffect(() => {
+    return () => {
+      clearCommandContext();
+    };
+  }, [clearCommandContext]);
+
+  useEffect(() => {
+    const currentProject = searchParams.get("projectId");
+    const currentBranch = searchParams.get("branch");
+    if (
+      currentProject === projectId &&
+      currentBranch === selectedBranchName
+    ) {
+      return;
+    }
+    updateQueryParams(
+      {
+        projectId,
+        branch: selectedBranchName,
+      },
+      { replace: true },
+    );
+  }, [projectId, selectedBranchName, updateQueryParams]);
+
+  useEffect(() => {
     if (!selectedBranchName) return;
-    if (!initialized.current && selectedBranchName === initialBranchRef.current && initialBoard) {
+    if (
+      !initialized.current &&
+      selectedBranchName === initialBranchRef.current &&
+      initialBoard
+    ) {
       initialized.current = true;
       return;
     }
@@ -81,14 +192,26 @@ export default function BoardPageClient({
           <h1 className="text-xl font-semibold">{projectId}</h1>
         </div>
         <div className="flex flex-col">
-          <label htmlFor="branch-select" className="text-xs text-muted-foreground">
+          <label
+            htmlFor="branch-select"
+            className="text-xs text-muted-foreground"
+          >
             Branche
           </label>
           <select
             id="branch-select"
             className="rounded border px-3 py-1 text-sm"
             value={selectedBranchName}
-            onChange={(event) => setSelectedBranchName(event.target.value)}
+            onChange={(event) => {
+              const nextBranch = event.target.value;
+              setSelectedBranchName(nextBranch);
+              setRequestedCardId(null);
+              updateQueryParams({
+                projectId,
+                branch: nextBranch,
+                card: null,
+              });
+            }}
           >
             {branches.map((branch) => (
               <option key={branch.branchDirName} value={branch.branchName}>
@@ -107,7 +230,10 @@ export default function BoardPageClient({
       )}
 
       {boardData ? (
-        <BoardShell initialBoard={boardData} />
+        <BoardShell
+          initialBoard={boardData}
+          requestedCardId={requestedCardId}
+        />
       ) : (
         !isLoading && (
           <div className="flex flex-1 items-center justify-center">

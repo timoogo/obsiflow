@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -32,16 +32,23 @@ function applyTheme(theme: Theme) {
   root.dataset.theme = theme;
 }
 
-export function ThemeToggle() {
-  const [theme, setTheme] = useState<Theme>("dark");
-  const [hydrated, setHydrated] = useState(false);
+function resolveInitialTheme(): Theme {
+  if (typeof document === "undefined") {
+    return "dark";
+  }
 
-  useEffect(() => {
-    const preferred = getPreferredTheme();
-    setTheme(preferred);
-    applyTheme(preferred);
-    setHydrated(true);
-  }, []);
+  const existing = document.documentElement.dataset.theme;
+  if (existing === "light" || existing === "dark") {
+    return existing;
+  }
+
+  const preferred = getPreferredTheme();
+  applyTheme(preferred);
+  return preferred;
+}
+
+export function ThemeToggle() {
+  const [theme, setTheme] = useState<Theme>(() => resolveInitialTheme());
 
   const handleToggle = useCallback(() => {
     setTheme((prev) => {
@@ -66,7 +73,7 @@ export function ThemeToggle() {
       onClick={handleToggle}
       className="border-border/60 bg-background/80 shadow-md backdrop-blur supports-[backdrop-filter]:backdrop-blur-lg"
     >
-      {hydrated && theme === "light" ? (
+      {theme === "light" ? (
         <>
           <Sun className={iconClass} />
           <span className="text-xs font-medium text-foreground">Clair</span>

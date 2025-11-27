@@ -1,34 +1,34 @@
 "use client";
 
-import {
-  useEffect,
-  useMemo,
-  useState,
-  useCallback,
-  useRef,
-  type FormEvent,
-} from "react";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
-import type { BoardDTO } from "@/lib/vault/types";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ContextMenu,
-  ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,
-  ContextMenuSub,
-  ContextMenuSubTrigger,
-  ContextMenuSubContent,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import type { BoardDTO } from "@/lib/vault/types";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import type { LucideIcon } from "lucide-react";
 import {
   FileCode2,
   FileType2,
-  LayoutDashboard,
   Layers3,
+  LayoutDashboard,
   Route as RouteIcon,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
 type Card = BoardDTO["cards"][string];
 
@@ -182,11 +182,7 @@ function toggleNodeChecked(nodes: ChecklistNode[], nodeId: string) {
   }));
 }
 
-function updateNodeNote(
-  nodes: ChecklistNode[],
-  nodeId: string,
-  note: string
-) {
+function updateNodeNote(nodes: ChecklistNode[], nodeId: string, note: string) {
   return updateNode(nodes, nodeId, (node) => ({
     ...node,
     note,
@@ -279,9 +275,7 @@ function OutlineList({
 }) {
   if (!entries.length) {
     return (
-      <p className="text-sm text-muted-foreground">
-        Aucun symbole détecté.
-      </p>
+      <p className="text-sm text-muted-foreground">Aucun symbole détecté.</p>
     );
   }
 
@@ -345,7 +339,9 @@ export function CardDialog({
   onSaved,
   onAddonAdded,
 }: CardDialogProps) {
-  const [title, setTitle] = useState<string>(card?.yaml?.title ?? "");
+  const [title, setTitle] = useState<string>(
+    typeof card?.yaml?.title === "string" ? card.yaml.title : ""
+  );
   const [checklist, setChecklist] = useState<ChecklistNode[]>([]);
   const [extraNotes, setExtraNotes] = useState("");
   const [isSaving, setIsSaving] = useState(false);
@@ -357,6 +353,8 @@ export function CardDialog({
   const [expandedNotes, setExpandedNotes] = useState<Set<string>>(
     () => new Set()
   );
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
   const [fileContexts, setFileContexts] = useState<FileContext[]>([]);
   const [activeFileContext, setActiveFileContext] = useState<string | null>(
     null
@@ -370,7 +368,8 @@ export function CardDialog({
   const suggestionsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setTitle(card?.yaml?.title ?? "");
+    setTitle(typeof card?.yaml?.title === "string" ? card.yaml.title : "");
+    setIsEditingTitle(false);
     const parsed = parseChecklist(card?.content ?? "");
     setChecklist(parsed.nodes);
     setExtraNotes(parsed.extras);
@@ -388,6 +387,13 @@ export function CardDialog({
     setIsSuggestionsLoading(false);
     suggestionsAbortRef.current?.abort();
   }, [card]);
+
+  useEffect(() => {
+    if (isEditingTitle && titleInputRef.current) {
+      titleInputRef.current.focus();
+      titleInputRef.current.select();
+    }
+  }, [isEditingTitle]);
 
   useEffect(() => {
     if (!showFileContextForm) {
@@ -630,16 +636,19 @@ export function CardDialog({
     setChecklist((prev) => updateNodeNote(prev, nodeId, note));
   }, []);
 
-  const handleMoveNode = useCallback((nodeId: string, targetId: string | null) => {
-    setChecklist((prev) => {
-      const { nodes: withoutNode, removed } = removeNode(prev, nodeId);
-      if (!removed) return prev;
-      return insertNode(withoutNode, targetId, removed);
-    });
-  }, []);
+  const handleMoveNode = useCallback(
+    (nodeId: string, targetId: string | null) => {
+      setChecklist((prev) => {
+        const { nodes: withoutNode, removed } = removeNode(prev, nodeId);
+        if (!removed) return prev;
+        return insertNode(withoutNode, targetId, removed);
+      });
+    },
+    []
+  );
 
   const renderChecklist = useCallback(
-    (nodes: ChecklistNode[], depth = 0): JSX.Element[] => {
+    (nodes: ChecklistNode[], depth = 0): React.ReactElement[] => {
       return nodes.map((node) => {
         const excluded = new Set<string>();
         collectIds(node, excluded);
@@ -674,9 +683,7 @@ export function CardDialog({
               </ContextMenuTrigger>
               <ContextMenuContent>
                 <ContextMenuSub>
-                  <ContextMenuSubTrigger>
-                    Déplacer sous…
-                  </ContextMenuSubTrigger>
+                  <ContextMenuSubTrigger>Déplacer sous…</ContextMenuSubTrigger>
                   <ContextMenuSubContent className="max-h-60 overflow-y-auto">
                     <ContextMenuItem
                       inset
@@ -732,7 +739,14 @@ export function CardDialog({
         );
       });
     },
-    [checklist, expandedNotes, handleMoveNode, handleNoteChange, handleNoteToggle, handleToggleNode]
+    [
+      checklist,
+      expandedNotes,
+      handleMoveNode,
+      handleNoteChange,
+      handleNoteToggle,
+      handleToggleNode,
+    ]
   );
 
   return (
@@ -746,21 +760,42 @@ export function CardDialog({
                 <div className="space-y-1">
                   <div className="flex items-center gap-3 text-xs uppercase tracking-wide text-muted-foreground">
                     <span className="rounded bg-primary/10 px-2 py-1 text-primary">
-                      {card.yaml?.type ?? "—"}
+                      {typeof card.yaml?.type === "string"
+                        ? card.yaml.type
+                        : "—"}
                     </span>
                     <span className="font-mono text-[11px] text-muted-foreground">
                       {card.id}
                     </span>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <input
-                      type="text"
-                      className="w-full rounded-md border px-3 py-2 text-lg font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
-                      placeholder="Titre de la carte"
-                      value={title}
-                      onChange={(event) => setTitle(event.target.value)}
-                      disabled={!card}
-                    />
+            {isEditingTitle ? (
+              <input
+                ref={titleInputRef}
+                type="text"
+                className="w-full rounded-md border px-3 py-2 text-lg font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                placeholder="Titre de la carte"
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                disabled={!card}
+                onBlur={() => setIsEditingTitle(false)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    setIsEditingTitle(false);
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="w-full rounded-md border border-transparent bg-transparent px-3 py-2 text-left text-lg font-semibold text-foreground hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                onClick={() => card && setIsEditingTitle(true)}
+                disabled={!card}
+              >
+                {title?.trim() || "Titre de la carte"}
+              </button>
+            )}
                     <p className="font-mono text-xs text-muted-foreground">
                       {card.path}
                     </p>
@@ -810,7 +845,9 @@ export function CardDialog({
                         className="flex-1 rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                         placeholder="Ex: Rédiger la doc"
                         value={newChecklistItem}
-                        onChange={(event) => setNewChecklistItem(event.target.value)}
+                        onChange={(event) =>
+                          setNewChecklistItem(event.target.value)
+                        }
                         disabled={disabled}
                       />
                       <button
@@ -879,7 +916,10 @@ export function CardDialog({
                                       {} as Record<string, FileSuggestion[]>
                                     )
                                   ).map(([group, suggestions]) => (
-                                    <div key={group} className="border-b last:border-b-0">
+                                    <div
+                                      key={group}
+                                      className="border-b last:border-b-0"
+                                    >
                                       <p className="px-3 pt-2 text-xs font-semibold uppercase text-muted-foreground">
                                         {group}
                                       </p>
@@ -890,7 +930,9 @@ export function CardDialog({
                                           className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted"
                                           onMouseDown={(event) => {
                                             event.preventDefault();
-                                            setFileContextInput(suggestion.alias);
+                                            setFileContextInput(
+                                              suggestion.alias
+                                            );
                                             setFileSuggestions([]);
                                           }}
                                         >
@@ -941,7 +983,9 @@ export function CardDialog({
                                       ? "border-primary bg-primary/10 text-primary"
                                       : "border-muted-foreground/40 text-muted-foreground hover:border-primary/50"
                                   }`}
-                                  onClick={() => setActiveFileContext(ctx.alias)}
+                                  onClick={() =>
+                                    setActiveFileContext(ctx.alias)
+                                  }
                                 >
                                   <Icon className="mr-1 inline-block h-3 w-3" />
                                   {ctx.alias}
@@ -962,7 +1006,9 @@ export function CardDialog({
                             {activeFileContextData.linesCount} lignes
                           </p>
                           <div className="mt-2 max-h-48 overflow-y-auto rounded border bg-background px-2 py-2">
-                            <OutlineList entries={activeFileContextData.outline} />
+                            <OutlineList
+                              entries={activeFileContextData.outline}
+                            />
                           </div>
                         </div>
                       </div>
@@ -970,7 +1016,7 @@ export function CardDialog({
                   )}
                 </section>
 
-                <aside className="lg:w-72 lg:flex-shrink-0">
+                <aside className="lg:w-72 lg:shrink-0">
                   <div className="rounded border bg-muted/30 p-4">
                     <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                       Actions (style Trello)

@@ -7,12 +7,29 @@ import crypto from "crypto";
 
 // Helper to get project base path
 function getProjectAbsPath(projectId: string): string {
-  const exampleWorkspace = workspaces.find((ws) => ws.name === "Example");
-  if (!exampleWorkspace) {
-    throw new Error("Workspace 'Example' not found in workspaces.json");
+  const workspace = workspaces.find(
+    (ws) =>
+      ws.id === projectId ||
+      ws.label === projectId ||
+      // au cas où tu ajoutes plus tard un champ projectId
+      (ws as any).projectId === projectId
+  );
+
+  if (!workspace) {
+    throw new Error(`Workspace not found for project '${projectId}'`);
   }
-  return path.join(process.cwd(), exampleWorkspace.path, projectId);
+
+  // settingsPath peut être absolu (c'est ton cas) ou relatif
+  const settingsAbsPath = path.isAbsolute(workspace.settingsPath)
+    ? workspace.settingsPath
+    : path.join(process.cwd(), workspace.settingsPath);
+
+  // Le projet = le dossier qui contient _global_settings.md
+  const projectRoot = path.dirname(settingsAbsPath);
+
+  return projectRoot;
 }
+
 
 /**
  * Resolves the absolute path of a card from its project-relative path.
@@ -49,15 +66,48 @@ function updateSysFields(data: any, columnId?: string) {
  * @param relativeCardPath - The current relative path of the card.
  * @param newName - The new name for the card, without extension.
  */
+function sanitizeFilename(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/gi, "-")
+    .replace(/^-+|-+$/g, "")
+    .toLowerCase();
+}
+
 export async function renameCardFile(
   projectId: string,
   relativeCardPath: string,
-  newName: string
+  newName?: string | null
 ): Promise<void> {
   const absPath = getAbsCardPath(projectId, relativeCardPath);
   const dir = path.dirname(absPath);
-  const fileExtension = path.extname(absPath); // Ensure to keep the original extension, typically .md
-  const newPath = path.join(dir, `${newName}${fileExtension}`);
+  const fileExtension = path.extname(absPath);
+  let targetName = newName?.trim();
+
+  if (!targetName) {
+    const fileContent = await fs.readFile(absPath, "utf-8");
+    const { data } = matter(fileContent);
+    const titleCandidate =
+      (typeof data?.title === "string" && data.title.trim()) ||
+      (typeof data?.name === "string" && data.name.trim()) ||
+      null;
+    targetName =
+      titleCandidate ??
+      path.basename(absPath, fileExtension) ??
+      crypto.randomUUID();
+  }
+
+  let sanitized = sanitizeFilename(targetName);
+  if (!sanitized) {
+    sanitized = path.basename(absPath, fileExtension);
+  }
+
+  const newPath = path.join(dir, `${sanitized}${fileExtension}`);
+  if (newPath === absPath) {
+    return;
+  }
+
   await fs.rename(absPath, newPath);
 }
 
