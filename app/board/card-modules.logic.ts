@@ -1,0 +1,484 @@
+import type { BoardDTO } from "@/lib/vault/types";
+
+export type Card = BoardDTO["cards"][string];
+
+export type ModuleKind = "checklist" | "textarea" | "fileContext" | "notesGroup";
+
+export type ChecklistItem = {
+  id: string;
+  label: string;
+  checked: boolean;
+};
+
+export type ChecklistModule = {
+  id: string;
+  kind: "checklist";
+  section: string;
+  children?: Module[];
+  config: {
+    items: ChecklistItem[];
+  };
+  draft?: string;
+};
+
+export type TextareaModule = {
+  id: string;
+  kind: "textarea";
+  section: string;
+  children?: Module[];
+  config: {
+    content: string;
+  };
+};
+
+export type FileContextModule = {
+  id: string;
+  kind: "fileContext";
+  section: string;
+  children?: Module[];
+  config: {
+    files: string[];
+  };
+  draft?: string;
+};
+
+export type NotesGroupModule = {
+  id: string;
+  kind: "notesGroup";
+  section: string;
+  children: Module[];
+  config?: Record<string, never>;
+};
+
+export type Module =
+  | ChecklistModule
+  | TextareaModule
+  | FileContextModule
+  | NotesGroupModule;
+
+export type SerializedModule = {
+  id: string;
+  kind: ModuleKind;
+  section: string;
+  config?: Record<string, unknown>;
+  children?: SerializedModule[];
+};
+
+export type MarkdownSection = {
+  title: string;
+  content: string;
+};
+
+export const DEFAULT_SECTION_BY_KIND: Record<ModuleKind, string> = {
+  checklist: "Checklist",
+  textarea: "Notes",
+  fileContext: "Contextes Fichiers",
+  notesGroup: "Notes",
+};
+
+export const MODULE_TYPE_LABELS: Record<ModuleKind, string> = {
+  checklist: "Checklist",
+  textarea: "Textarea",
+  fileContext: "Contexte fichier",
+  notesGroup: "Bloc composé",
+};
+
+export const HEADING_REGEX = /^##\s+(.+)$/;
+
+export const generateId = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2, 9);
+
+export function splitMarkdownSections(markdown: string): MarkdownSection[] {
+  const lines = markdown.split(/\r?\n/);
+  const sections: MarkdownSection[] = [];
+  let currentTitle: string | null = null;
+  let buffer: string[] = [];
+
+  const pushSection = () => {
+    if (currentTitle === null) return;
+    sections.push({ title: currentTitle, content: buffer.join("\n").trim() });
+  };
+
+  for (const line of lines) {
+    const match = line.match(HEADING_REGEX);
+    if (match) {
+      pushSection();
+      currentTitle = match[1].trim();
+      buffer = [];
+    } else if (currentTitle !== null) {
+      buffer.push(line);
+    }
+  }
+
+  pushSection();
+
+  return sections;
+}
+
+export function buildSectionQueues(sections: MarkdownSection[]) {
+  const map = new Map<string, MarkdownSection[]>();
+  sections.forEach((section) => {
+    const key = section.title.trim();
+    const bucket = map.get(key) ?? [];
+    bucket.push(section);
+    map.set(key, bucket);
+  });
+  return map;
+}
+
+export function consumeSection(
+  queues: Map<string, MarkdownSection[]>,
+  title: string,
+): MarkdownSection | undefined {
+  const key = title.trim();
+  const bucket = queues.get(key);
+  if (!bucket || bucket.length === 0) return undefined;
+  return bucket.shift();
+}
+
+export function parseChecklistItemsFromMarkdown(content: string): ChecklistItem[] {
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.match(/^- \[( |x|X)\]\s*(.+)$/))
+    .filter((match): match is RegExpMatchArray => Boolean(match))
+    .map(([, state, label]) => ({
+      id: generateId(),
+      label: label.trim(),
+      checked: state.trim().toLowerCase() === "x",
+    }));
+}
+
+export function parseFileListFromMarkdown(content: string): string[] {
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[-*]\s*/, "").trim())
+    .filter(Boolean);
+}
+
+export function renderChecklistMarkdown(items: ChecklistItem[]): string {
+  if (!items.length) return "";
+  return items.map((item) => `- [${item.checked ? "x" : " "}] ${item.label}`).join("\n");
+}
+
+export function renderTextareaMarkdown(content: string): string {
+  return content.trim();
+}
+
+export function renderFileListMarkdown(files: string[]): string {
+  if (!files.length) return "";
+  return files.map((file) => `- ${file}`).join("\n");
+}
+
+export function isModuleKind(value: unknown): value is ModuleKind {
+  return (
+    value === "checklist" ||
+    value === "textarea" ||
+    value === "fileContext" ||
+    value === "notesGroup"
+  );
+}
+
+export function normalizeSection(section: unknown, kind: ModuleKind): string {
+  if (typeof section === "string" && section.trim().length > 0) {
+    return section.trim();
+  }
+  return DEFAULT_SECTION_BY_KIND[kind];
+}
+
+export function normalizeChecklistItems(
+  raw: unknown,
+  fallback: ChecklistItem[] = [],
+): ChecklistItem[] {
+  if (!Array.isArray(raw)) return fallback;
+  return raw
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const label =
+        typeof (item as { label?: unknown }).label === "string"
+          ? (item as { label: string }).label.trim()
+          : "";
+      if (!label) return null;
+      const id =
+        typeof (item as { id?: unknown }).id === "string" && (item as { id: string }).id.trim()
+          ? (item as { id: string }).id
+          : generateId();
+      return {
+        id,
+        label,
+        checked: Boolean((item as { checked?: unknown }).checked),
+      };
+    })
+    .filter((item): item is ChecklistItem => item !== null);
+}
+
+export function normalizeModuleFromYaml(raw: unknown): Module {
+  const fallbackKind: ModuleKind = "textarea";
+  if (!raw || typeof raw !== "object") {
+    return createTextareaModule();
+  }
+
+  const kind = isModuleKind((raw as { kind?: unknown }).kind)
+    ? ((raw as { kind: ModuleKind }).kind)
+    : fallbackKind;
+  const id =
+    typeof (raw as { id?: unknown }).id === "string" && (raw as { id: string }).id.trim()
+      ? (raw as { id: string }).id
+      : generateId();
+  const section = normalizeSection((raw as { section?: unknown }).section, kind);
+  const baseChildren = Array.isArray((raw as { children?: unknown }).children)
+    ? ((raw as { children: unknown[] }).children)
+    : [];
+
+  if (kind === "checklist") {
+    const items = normalizeChecklistItems((raw as { config?: { items?: unknown } }).config?.items, []);
+    return {
+      id,
+      kind,
+      section,
+      config: { items },
+      draft: "",
+      children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
+    };
+  }
+  if (kind === "textarea") {
+    const content =
+      typeof (raw as { config?: { content?: unknown } }).config?.content === "string"
+        ? (raw as { config: { content: string } }).config.content
+        : "";
+    return {
+      id,
+      kind,
+      section,
+      config: { content },
+      children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
+    };
+  }
+  if (kind === "fileContext") {
+    const filesRaw = (raw as { config?: { files?: unknown } }).config?.files;
+    const files = Array.isArray(filesRaw)
+      ? (filesRaw as unknown[]).filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : [];
+    return {
+      id,
+      kind,
+      section,
+      config: { files },
+      draft: "",
+      children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
+    };
+  }
+  return {
+    id,
+    kind: "notesGroup",
+    section,
+    config: {},
+    children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
+  };
+}
+
+export function attachSectionsToModules(
+  modules: Module[],
+  queues: Map<string, MarkdownSection[]>,
+): Module[] {
+  return modules.map((module) => {
+    const matched = consumeSection(queues, module.section);
+    let next: Module = module;
+
+    if (matched) {
+      if (module.kind === "checklist") {
+        const parsed = parseChecklistItemsFromMarkdown(matched.content);
+        if (parsed.length > 0) {
+          next = {
+            ...module,
+            config: { items: parsed },
+            draft: "",
+          };
+        }
+      } else if (module.kind === "textarea") {
+        next = {
+          ...module,
+          config: { content: matched.content.trim() },
+        };
+      } else if (module.kind === "fileContext") {
+        const files = parseFileListFromMarkdown(matched.content);
+        next = {
+          ...module,
+          config: { files },
+          draft: "",
+        };
+      }
+    }
+
+    if (module.children?.length) {
+      next = {
+        ...next,
+        children: attachSectionsToModules(module.children ?? [], queues),
+      } as Module;
+    }
+
+    return next;
+  });
+}
+
+export function inferModulesFromMarkdown(markdown: string): Module[] {
+  const sections = splitMarkdownSections(markdown);
+  if (sections.length === 0) {
+    const fallbackContent = markdown.trim();
+    if (!fallbackContent) {
+      return [];
+    }
+    return [createTextareaModule(DEFAULT_SECTION_BY_KIND.textarea, fallbackContent)];
+  }
+
+  return sections.map((section) => {
+    const checklistItems = parseChecklistItemsFromMarkdown(section.content);
+    if (checklistItems.length > 0) {
+      return createChecklistModule(section.title, checklistItems);
+    }
+    return createTextareaModule(section.title, section.content.trim());
+  });
+}
+
+export function parseModulesFromCard(card: Card | null): Module[] {
+  if (!card) return [];
+  const markdown = card.content ?? "";
+  const sections = splitMarkdownSections(markdown);
+  const sectionQueues = buildSectionQueues(sections);
+  const rawModules = Array.isArray((card.yaml as { modules?: unknown })?.modules)
+    ? ((card.yaml as { modules: unknown[] }).modules)
+    : [];
+
+  if (rawModules.length === 0) {
+    return inferModulesFromMarkdown(markdown);
+  }
+
+  const normalized = rawModules.map((raw) => normalizeModuleFromYaml(raw));
+  return attachSectionsToModules(normalized, sectionQueues);
+}
+
+export function serializeModulesForYaml(modules: Module[]): SerializedModule[] {
+  return modules.map((module) => {
+    const base: SerializedModule = {
+      id: module.id,
+      kind: module.kind,
+      section: module.section,
+    };
+
+    if (module.kind === "checklist") {
+      base.config = {
+        items: module.config.items.map((item) => ({
+          id: item.id,
+          label: item.label,
+          checked: item.checked,
+        })),
+      };
+    } else if (module.kind === "textarea") {
+      base.config = {
+        content: module.config.content,
+      };
+    } else if (module.kind === "fileContext") {
+      base.config = {
+        files: module.config.files,
+      };
+    }
+
+    if (module.children?.length) {
+      base.children = serializeModulesForYaml(module.children);
+    }
+
+    return base;
+  });
+}
+
+export function renderModulesToMarkdown(modules: Module[]): string {
+  const parts: string[] = [];
+
+  const render = (module: Module) => {
+    const sectionTitle = module.section?.trim() || DEFAULT_SECTION_BY_KIND[module.kind];
+    parts.push(`## ${sectionTitle}`);
+
+    if (module.kind === "checklist") {
+      const content = renderChecklistMarkdown(module.config.items);
+      if (content) parts.push(content);
+    } else if (module.kind === "textarea") {
+      const content = renderTextareaMarkdown(module.config.content);
+      if (content) parts.push(content);
+    } else if (module.kind === "fileContext") {
+      const content = renderFileListMarkdown(module.config.files);
+      if (content) parts.push(content);
+    }
+
+    if (module.children?.length) {
+      module.children.forEach(render);
+    }
+  };
+
+  modules.forEach(render);
+
+  return parts.join("\n\n").trim();
+}
+
+export function createChecklistModule(
+  section = DEFAULT_SECTION_BY_KIND.checklist,
+  items: ChecklistItem[] = [],
+): ChecklistModule {
+  return {
+    id: generateId(),
+    kind: "checklist",
+    section,
+    config: { items },
+    draft: "",
+  };
+}
+
+export function createTextareaModule(
+  section = DEFAULT_SECTION_BY_KIND.textarea,
+  content = "",
+): TextareaModule {
+  return {
+    id: generateId(),
+    kind: "textarea",
+    section,
+    config: { content },
+  };
+}
+
+export function createFileContextModule(
+  section = DEFAULT_SECTION_BY_KIND.fileContext,
+  files: string[] = [],
+): FileContextModule {
+  return {
+    id: generateId(),
+    kind: "fileContext",
+    section,
+    config: { files },
+    draft: "",
+  };
+}
+
+export function createMeetingNotesModule(): NotesGroupModule {
+  return {
+    id: generateId(),
+    kind: "notesGroup",
+    section: "Notes de réunion",
+    config: {},
+    children: [
+      createChecklistModule("Points à aborder"),
+      createTextareaModule("Compte-rendu"),
+    ],
+  };
+}
+
+export function sanitizeModules(modules: Module[]): Module[] {
+  return modules.map((module) => {
+    if (module.children?.length) {
+      return {
+        ...module,
+        children: sanitizeModules(module.children),
+      };
+    }
+    return module;
+  });
+}
