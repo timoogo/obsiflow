@@ -10,6 +10,7 @@ type CommandVisualKindDefinition =
   | "external"; // 🔗 (Link)
 
 type CommandExecutionContextDefinition = {
+  scope: "home" | "board" | "card";
   context: CommandContextDefinition;
   currentProjectId: string | null;
   currentBoardId: string | null;

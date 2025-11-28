@@ -57,6 +57,7 @@ function isEditableTarget(node: EventTarget | null): boolean {
 function CommandCenter() {
   const {
     isOpen,
+    scope,
     context,
     currentProjectId,
     currentBoardId,
@@ -74,6 +75,7 @@ function CommandCenter() {
 
   const executionContext = useMemo(
     () => ({
+      scope,
       context,
       currentProjectId,
       currentBoardId,
@@ -81,7 +83,7 @@ function CommandCenter() {
       currentTemplateId,
       cardActionHandlers,
     }),
-    [context, currentProjectId, currentBoardId, activeCardId, currentTemplateId, cardActionHandlers],
+    [scope, context, currentProjectId, currentBoardId, activeCardId, currentTemplateId, cardActionHandlers],
   );
 
   const actions = useMemo(

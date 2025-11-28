@@ -21,16 +21,23 @@ function resolveDefaultProjectId(): string {
   );
 }
 
+type RawSearchParams = {
+  projectId?: string;
+  branch?: string;
+};
+
 type BoardPageProps = {
-  searchParams?: {
-    projectId?: string;
-    branch?: string;
-  };
+  // IMPORTANT: maintenant c’est une Promise
+  searchParams: Promise<RawSearchParams>;
 };
 
 export default async function BoardPage({ searchParams }: BoardPageProps) {
+  // On "unwrap" la Promise ici
+  const params = await searchParams;
+
   const fallbackProjectId = resolveDefaultProjectId();
-  let projectId = searchParams?.projectId ?? fallbackProjectId;
+  let projectId = params?.projectId ?? fallbackProjectId;
+
   let settings;
   try {
     settings = await getProjectSettings(projectId);
@@ -46,7 +53,8 @@ export default async function BoardPage({ searchParams }: BoardPageProps) {
   const branches = await listBranches(projectId);
   const branchNames = branches.map((branch) => branch.branchName);
   const defaultBranch = settings.defaultBranch;
-  const branchFromParams = searchParams?.branch;
+
+  const branchFromParams = params?.branch;
   const initialBranch =
     (branchFromParams && branchNames.includes(branchFromParams)
       ? branchFromParams

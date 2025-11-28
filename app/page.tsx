@@ -15,6 +15,7 @@ type Workspace = {
 
 const BOARD_LINK_PARAM = "projectId";
 
+import { CommandBubble } from "@/components/CommandBubble";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 // À importer côté toi : workspaces depuis "@/workspaces.json"
 import workspaces from "@/workspaces.json";
@@ -33,6 +41,8 @@ import { Label, Separator } from "@radix-ui/react-context-menu";
 import { ScrollArea } from "@radix-ui/react-scroll-area";
 import { Copy } from "lucide-react";
 import React from "react";
+import { HOME_OPEN_BOARD_PICKER_EVENT, HOME_OPEN_WORKSPACE_EVENT } from "@/command/command.home.dialogs";
+import { useCommandCenterStore } from "@/store/command-center.store";
 const boards: Workspace[] = Array.isArray(workspaces as any)
   ? (workspaces as Workspace[])
   : [];
@@ -66,10 +76,31 @@ function resolveWorkspaceHref(workspace: Workspace): string {
 }
 
 export default function HomePage() {
+  const setHomeScope = useCommandCenterStore((state) => state.setHomeScope);
+  const [isBoardPickerOpen, setIsBoardPickerOpen] = React.useState(false);
+  const [isWorkspaceDialogOpen, setIsWorkspaceDialogOpen] = React.useState(false);
   const hasBoards = boards.length > 0;
 
+  React.useEffect(() => {
+    setHomeScope();
+  }, [setHomeScope]);
+
+  React.useEffect(() => {
+    const handleOpenBoardPicker = () => setIsBoardPickerOpen(true);
+    const handleOpenWorkspaceDialog = () => setIsWorkspaceDialogOpen(true);
+
+    window.addEventListener(HOME_OPEN_BOARD_PICKER_EVENT, handleOpenBoardPicker);
+    window.addEventListener(HOME_OPEN_WORKSPACE_EVENT, handleOpenWorkspaceDialog);
+
+    return () => {
+      window.removeEventListener(HOME_OPEN_BOARD_PICKER_EVENT, handleOpenBoardPicker);
+      window.removeEventListener(HOME_OPEN_WORKSPACE_EVENT, handleOpenWorkspaceDialog);
+    };
+  }, []);
+
   return (
-    <main className=" mt-8 min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100 text-slate-900 transition-colors dark:from-slate-950 dark:via-slate-950/90 dark:to-slate-900 dark:text-slate-50">
+    <div className="relative min-h-screen">
+      <main className=" mt-8 min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100 text-slate-900 transition-colors dark:from-slate-950 dark:via-slate-950/90 dark:to-slate-900 dark:text-slate-50">
       <div className="mx-auto max-w-5xl ~px-4/8 ~py-6/10 space-y-8 rounded-[32px] border border-white/50 bg-white/80 shadow-[0_20px_80px_rgba(15,23,42,0.15)] backdrop-blur-lg transition-colors dark:border-white/10 dark:bg-slate-950/40">
         <Header />
 
@@ -192,11 +223,11 @@ export default function HomePage() {
             <Card className="border border-slate-200/80 bg-white/90 shadow-xl dark:border-slate-800 dark:bg-slate-900/70">
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm text-slate-900 dark:text-slate-100">
-                  Générer un bloc JSON pour <code>workspaces.json</code>
+                  Déclarer un nouveau workspace
                 </CardTitle>
                 <CardDescription className="text-xs text-slate-600 dark:text-slate-400">
-                  Colonne gauche&nbsp;: identifiants côté code. Colonne
-                  droite&nbsp;: lien vers ton vault Obsidian.
+                  Remplis les identifiants côté code et le lien vers ton vault : l’entrée est écrite automatiquement dans{" "}
+                  <code className="text-[11px]">workspaces.json</code>. Le JSON en bas sert d’aperçu.
                 </CardDescription>
               </CardHeader>
               <Separator className="bg-slate-200 dark:bg-slate-800" />
@@ -207,7 +238,11 @@ export default function HomePage() {
           </section>
         </div>
       </div>
-    </main>
+      </main>
+      <CommandBubble />
+      <BoardPickerDialog open={isBoardPickerOpen} onOpenChange={setIsBoardPickerOpen} boards={boards} />
+      <NewWorkspaceDialog open={isWorkspaceDialogOpen} onOpenChange={setIsWorkspaceDialogOpen} />
+    </div>
   );
 }
 
@@ -239,7 +274,9 @@ function NewWorkspaceForm() {
   );
   const [snippet, setSnippet] = React.useState("");
   const [error, setError] = React.useState("");
+  const [success, setSuccess] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(snippet);
@@ -247,29 +284,80 @@ function NewWorkspaceForm() {
     setTimeout(() => setCopied(false), 1500);
   };
 
-  const handleGenerate = (e: React.FormEvent) => {
+  const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setSuccess(null);
+    setSnippet("");
+    setIsSubmitting(true);
 
-    if (!id.trim()) {
+    const trimmedId = id.trim();
+    const trimmedSettingsPath = settingsPath.trim();
+    const trimmedLabel = label.trim();
+
+    if (!trimmedId) {
       setError("id / projectId est obligatoire.");
+      setIsSubmitting(false);
       return;
     }
-    if (!settingsPath.trim()) {
+    if (!trimmedSettingsPath) {
       setError("settingsPath est obligatoire.");
+      setIsSubmitting(false);
       return;
     }
 
-    const obj: Record<string, string> = {
-      id: id.trim(),
-      settingsPath: settingsPath.trim(),
+    const payload: Record<string, string> = {
+      id: trimmedId,
+      settingsPath: trimmedSettingsPath,
     };
-
-    if (label.trim()) {
-      obj.label = label.trim();
+    if (trimmedLabel) {
+      payload.label = trimmedLabel;
     }
 
-    setSnippet(JSON.stringify(obj, null, 2));
+    try {
+      const response = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      let data: unknown = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+
+      if (!response.ok) {
+        const message =
+          data &&
+          typeof data === "object" &&
+          "error" in data &&
+          typeof (data as { error?: unknown }).error === "string"
+            ? ((data as { error: string }).error ?? "Erreur lors de la création du workspace.")
+            : "Erreur lors de la création du workspace.";
+        setError(message);
+        setSnippet(JSON.stringify(payload, null, 2));
+        return;
+      }
+
+      setSuccess("Workspace créé et ajouté à workspaces.json.");
+      const serialized =
+        data && typeof data === "object"
+          ? JSON.stringify(data, null, 2)
+          : JSON.stringify(payload, null, 2);
+      setSnippet(serialized);
+      setId("");
+      setLabel("");
+      setSettingsPath("");
+    } catch (networkError) {
+      console.error("[NewWorkspaceForm] Impossible de créer le workspace", networkError);
+      setError("Erreur réseau ou serveur.");
+      setSnippet(JSON.stringify(payload, null, 2));
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -342,56 +430,132 @@ function NewWorkspaceForm() {
         </div>
       </div>
 
-      {error && (
-        <Alert className="border border-rose-200 bg-rose-50/90 py-2 text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-100">
-          <AlertDescription className="text-xs">{error}</AlertDescription>
-        </Alert>
-      )}
+      <div className="space-y-2">
+        {error && (
+          <Alert className="border border-rose-200 bg-rose-50/90 py-2 text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-100">
+            <AlertDescription className="text-xs">{error}</AlertDescription>
+          </Alert>
+        )}
+        {success && (
+          <Alert className="border border-emerald-200 bg-emerald-50/80 py-2 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/30 dark:text-emerald-100">
+            <AlertDescription className="text-xs">{success}</AlertDescription>
+          </Alert>
+        )}
+      </div>
 
       <div className="flex items-center gap-3">
         <Button
           type="submit"
           size="sm"
-          className="bg-gradient-to-r from-emerald-500 to-teal-500 px-4 text-sm font-semibold text-white shadow-lg hover:from-emerald-500 hover:to-emerald-400 dark:from-emerald-400 dark:to-teal-400"
+          disabled={isSubmitting}
+          className="bg-gradient-to-r from-emerald-500 to-teal-500 px-4 text-sm font-semibold text-white shadow-lg hover:from-emerald-500 hover:to-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 dark:from-emerald-400 dark:to-teal-400"
         >
-          Générer le bloc JSON
+          {isSubmitting ? "Création..." : "Créer le workspace"}
         </Button>
         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-          Tu colleras le résultat dans le tableau de{" "}
-          <code className="text-[11px]">workspaces.json</code>.
+          Le workspace est automatiquement ajouté à la configuration.
         </p>
       </div>
 
-      <div className="relative group">
-        {/* Bouton Copy */}
-        <div className="z-50 pointer-events-none absolute right-2 top-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={handleCopy}
-            className="pointer-events-auto h-7 w-16 rounded-md border border-slate-300 
+      <div className="space-y-2">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
+          Aperçu du JSON enregistré
+        </p>
+        <div className="relative group">
+          {/* Bouton Copy */}
+          <div className="z-50 pointer-events-none absolute right-2 top-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={handleCopy}
+              className="pointer-events-auto h-7 w-16 rounded-md border border-slate-300 
                bg-white/60 text-slate-700 hover:bg-white 
                dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800
                opacity-0 group-hover:opacity-100 transition-all duration-200 flex items-center justify-center"
-          >
-            {copied ? (
-              <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
-                Copié
-              </span>
-            ) : (
-              <Copy className="h-4 w-4" />
-            )}
-          </Button>
-        </div>
+            >
+              {copied ? (
+                <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+                  Copié
+                </span>
+              ) : (
+                <Copy className="h-4 w-4" />
+              )}
+            </Button>
+          </div>
 
-        {/* ScrollArea */}
-        <ScrollArea className="max-h-40 rounded-xl border border-slate-200 bg-slate-50 p-3 pr-10 text-xs shadow-inner dark:border-slate-800 dark:bg-slate-950/60">
-          <pre className="font-mono whitespace-pre-wrap break-words text-slate-800 dark:text-slate-100">
-            {snippet}
-          </pre>
-        </ScrollArea>
+          {/* ScrollArea */}
+          <ScrollArea className="max-h-40 rounded-xl border border-slate-200 bg-slate-50 p-3 pr-10 text-xs shadow-inner dark:border-slate-800 dark:bg-slate-950/60">
+            <pre className="font-mono whitespace-pre-wrap break-words text-slate-800 dark:text-slate-100">
+              {snippet}
+            </pre>
+          </ScrollArea>
+        </div>
       </div>
     </form>
+  );
+}
+
+type BoardPickerDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  boards: Workspace[];
+};
+
+function BoardPickerDialog({ open, onOpenChange, boards }: BoardPickerDialogProps) {
+  const hasBoards = boards.length > 0;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Ouvrir un board</DialogTitle>
+          <DialogDescription>Choisis un board déclaré dans ton fichier workspaces.json.</DialogDescription>
+        </DialogHeader>
+        {!hasBoards && (
+          <p className="text-sm text-slate-500">
+            Aucun board déclaré pour le moment. Ajoute un objet dans <code>workspaces.json</code>.
+          </p>
+        )}
+        {hasBoards && (
+          <div className="space-y-3">
+            {boards.map((workspace) => {
+              const label = resolveWorkspaceLabel(workspace);
+              const description = resolveWorkspaceDescription(workspace);
+              const href = resolveWorkspaceHref(workspace);
+              return (
+                <a
+                  key={workspace.id || workspace.projectId || label}
+                  href={href}
+                  className="block rounded-lg border border-slate-200/70 bg-white/80 p-3 transition hover:border-emerald-400 hover:bg-emerald-50/60 dark:border-slate-700 dark:bg-slate-900/40 dark:hover:border-emerald-400/50 dark:hover:bg-slate-900/70"
+                >
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">{label}</p>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{description}</p>
+                </a>
+              );
+            })}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+type NewWorkspaceDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+};
+
+function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Créer un board</DialogTitle>
+          <DialogDescription>Ajoute un workspace et visualise immédiatement le JSON enregistré.</DialogDescription>
+        </DialogHeader>
+        <NewWorkspaceForm />
+      </DialogContent>
+    </Dialog>
   );
 }

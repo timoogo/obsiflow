@@ -2,18 +2,24 @@
 
 import { create } from "zustand";
 
-import type { CardActionHandlers, CommandContext, SearchableCard } from "@/command/command.types";
+import type {
+  CardActionHandlers,
+  CommandContext,
+  CommandExecutionContext,
+  SearchableCard,
+} from "@/command/command.types";
 
 type CommandMode = "default" | "card-search";
 
 type CommandCenterState = {
-  registerCardActionHandlers: (handlers: CardActionHandlers | null) => void;  isOpen: boolean;
+  isOpen: boolean;
+  scope: CommandExecutionContext["scope"];
   context: CommandContext;
   currentProjectId: string | null;
   currentBoardId: string | null;
   activeCardId: string | null;
   currentTemplateId: string | null;
-  cardActionHandlers: CardActionHandlers | null;
+  cardActionHandlers: CardActionHandlers | null | undefined;
 
   mode: CommandMode;
   searchableCards: SearchableCard[];
@@ -22,22 +28,30 @@ type CommandCenterState = {
   close: () => void;
   toggle: () => void;
 
+  setHomeScope: () => void;
   setBoardContext: (projectId: string, boardId: string) => void;
   setCardContext: (projectId: string, boardId: string, cardId: string) => void;
   clearContext: () => void;
+
+  registerCardActionHandlers: (handlers: CardActionHandlers | null | undefined) => void;
 
   enterCardSearchMode: (cards: SearchableCard[]) => void;
   resetMode: () => void;
 };
 
-const useCommandCenterStore = create<CommandCenterState>((set) => ({
-  isOpen: false,
-  context: "none",
+const buildHomeContextState = () => ({
+  scope: "home" as CommandExecutionContext["scope"],
+  context: "none" as CommandContext,
   currentProjectId: null,
   currentBoardId: null,
   activeCardId: null,
   currentTemplateId: null,
-  cardActionHandlers: null,
+  cardActionHandlers: undefined,
+});
+
+const useCommandCenterStore = create<CommandCenterState>((set) => ({
+  isOpen: false,
+  ...buildHomeContextState(),
 
   mode: "default",
   searchableCards: [],
@@ -54,8 +68,11 @@ const useCommandCenterStore = create<CommandCenterState>((set) => ({
       isOpen: !state.isOpen,
     })),
 
+  setHomeScope: () => set(buildHomeContextState()),
+
   setBoardContext: (projectId, boardId) =>
     set({
+      scope: "board",
       context: "board",
       currentProjectId: projectId,
       currentBoardId: boardId,
@@ -65,6 +82,7 @@ const useCommandCenterStore = create<CommandCenterState>((set) => ({
 
   setCardContext: (projectId, boardId, cardId) =>
     set({
+      scope: "card",
       context: "card",
       currentProjectId: projectId,
       currentBoardId: boardId,
@@ -72,16 +90,9 @@ const useCommandCenterStore = create<CommandCenterState>((set) => ({
       currentTemplateId: null,
     }),
 
-  clearContext: () =>
-    set({
-      context: "none",
-      currentProjectId: null,
-      currentBoardId: null,
-      activeCardId: null,
-      currentTemplateId: null,
-    }),
+  clearContext: () => set(buildHomeContextState()),
 
-  registerCardActionHandlers: (handlers: any) => set({ cardActionHandlers: handlers }),
+  registerCardActionHandlers: (handlers) => set({ cardActionHandlers: handlers }),
 
   enterCardSearchMode: (cards) =>
     set({

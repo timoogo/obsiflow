@@ -3,5 +3,10 @@
     "id": "therese-v3",
     "label": "therese-gaultier.com-v3",
     "settingsPath": "/home/timogo/Documents/obsiflow-vaults/therese-gaultier.com-v3/_global_settings.md"
+  },
+  {
+    "id": "test2",
+    "settingsPath": "/home/timogo/Documents/obsiflow-vaults/test2/_global_settings.md",
+    "label": "Mon projet exemple"
   }
 ]

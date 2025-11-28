@@ -6,6 +6,10 @@ import type {
 
 import { getBoardActions } from "@/command/command.actions.board";
 import { getCardActions } from "@/command/command.actions.card";
+import {
+  openBoardPickerDialog,
+  openNewWorkspaceDialog,
+} from "@/command/command.home.dialogs";
 
 const globalActions: CommandAction[] = [
   {
@@ -34,6 +38,33 @@ const globalActions: CommandAction[] = [
   },
 ];
 
+const homeActions: CommandAction[] = [
+  {
+    id: "home.open-board",
+    label: "Ouvrir un board existant",
+    description: "Choisir rapidement un board déclaré dans workspaces.json.",
+    scope: "global",
+    kind: "open",
+    group: "Accueil",
+    run: () => {
+      openBoardPickerDialog();
+    },
+  },
+  {
+    id: "home.create-board",
+    label: "Créer un board",
+    description: "Générer un snippet JSON prêt à coller dans workspaces.json.",
+    scope: "global",
+    kind: "create",
+    group: "Accueil",
+    run: () => {
+      openNewWorkspaceDialog();
+    },
+  },
+];
+
+// TODO: ajouter une commande pour isoler une branche.
+
 function groupActionsByScope(actions: CommandAction[]): Partial<Record<CommandScope, CommandAction[]>> {
   return actions.reduce<Partial<Record<CommandScope, CommandAction[]>>>((acc, action) => {
     const bucket = acc[action.scope] ?? [];
@@ -44,6 +75,10 @@ function groupActionsByScope(actions: CommandAction[]): Partial<Record<CommandSc
 }
 
 function getAvailableActions(executionContext: CommandExecutionContext): CommandAction[] {
+  if (executionContext.scope === "home") {
+    return [...homeActions];
+  }
+
   if (executionContext.context === "none") {
     return [...globalActions];
   }
