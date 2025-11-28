@@ -1,36 +1,34 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
+  type ReadonlyURLSearchParams,
   usePathname,
   useRouter,
   useSearchParams,
 } from "next/navigation";
 
 import BoardShell from "@/components/board/BoardShell";
-import type { BoardWithContext, BranchInfo } from "@/lib/server/board/types";
+import type { BoardDescriptor, BranchWithBoards } from "@/lib/server/board/board-filesystem";
+import type { BoardWithContext } from "@/lib/server/board/types";
 import { useCommandCenterStore } from "@/store/command-center.store";
 
 type BoardPageClientProps = {
   projectId: string;
-  initialBranch: string;
-  branches: BranchInfo[];
-  initialBoard: BoardWithContext | null;
+  board: BoardWithContext;
+  currentBoard: BoardDescriptor;
+  branches: BranchWithBoards[];
 };
 
 export default function BoardPageClient({
   projectId,
-  initialBranch,
+  board,
+  currentBoard,
   branches,
-  initialBoard,
 }: BoardPageClientProps) {
-  const [selectedBranchName, setSelectedBranchName] = useState(initialBranch);
-  const [boardData, setBoardData] = useState<BoardWithContext | null>(initialBoard);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [requestedCardId, setRequestedCardId] = useState<string | null>(null);
-  const initialized = useRef(false);
-  const initialBranchRef = useRef(initialBoard?.branchName ?? null);
+  const [branchSelection, setBranchSelection] = useState(currentBoard.branchName);
+  const [boardSelection, setBoardSelection] = useState(getBoardIdentifier(currentBoard));
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -67,12 +65,8 @@ export default function BoardPageClient({
     if (projectParam && projectParam !== projectId) {
       return null;
     }
-    const branchParam = searchParams.get("branch");
-    if (branchParam && branchParam !== selectedBranchName) {
-      return null;
-    }
     return cardParam;
-  }, [projectId, searchParams, selectedBranchName]);
+  }, [projectId, searchParams]);
 
   useEffect(() => {
     setRequestedCardId(deriveCardIdFromParams());
@@ -92,7 +86,8 @@ export default function BoardPageClient({
       if (detail.projectId && detail.projectId !== projectId) {
         return;
       }
-      if (detail.boardId && detail.boardId !== selectedBranchName) {
+      const currentBoardId = getBoardIdentifier(currentBoard);
+      if (detail.boardId && detail.boardId !== currentBoardId) {
         return;
       }
       setRequestedCardId(detail.cardId ?? null);
@@ -101,16 +96,19 @@ export default function BoardPageClient({
     return () => {
       window.removeEventListener("obsiflow:command-card-request", handler);
     };
-  }, [projectId, selectedBranchName]);
+  }, [currentBoard, projectId]);
 
   useEffect(() => {
-    setBoardData(initialBoard);
-    initialBranchRef.current = initialBoard?.branchName ?? null;
-  }, [initialBoard]);
+    setBranchSelection(currentBoard.branchName);
+  }, [currentBoard.branchName]);
 
   useEffect(() => {
-    setBoardContext(projectId, selectedBranchName);
-  }, [projectId, selectedBranchName, setBoardContext]);
+    setBoardSelection(getBoardIdentifier(currentBoard));
+  }, [currentBoard]);
+
+  useEffect(() => {
+    setBoardContext(projectId, getBoardIdentifier(currentBoard));
+  }, [projectId, currentBoard, setBoardContext]);
 
   useEffect(() => {
     return () => {
@@ -120,69 +118,29 @@ export default function BoardPageClient({
 
   useEffect(() => {
     const currentProject = searchParams.get("projectId");
-    const currentBranch = searchParams.get("branch");
-    if (
-      currentProject === projectId &&
-      currentBranch === selectedBranchName
-    ) {
+    if (currentProject === projectId) {
       return;
     }
     updateQueryParams(
       {
         projectId,
-        branch: selectedBranchName,
       },
       { replace: true },
     );
-  }, [projectId, searchParams, selectedBranchName, updateQueryParams]);
+  }, [projectId, searchParams, updateQueryParams]);
 
-  useEffect(() => {
-    if (!selectedBranchName) return;
-    if (
-      !initialized.current &&
-      selectedBranchName === initialBranchRef.current &&
-      initialBoard
-    ) {
-      initialized.current = true;
-      return;
-    }
-    initialized.current = true;
+  const currentBranch = branches.find(
+    (entry) => entry.branchName === currentBoard.branchName,
+  );
 
-    let cancelled = false;
-    async function fetchBoard() {
-      setIsLoading(true);
-      setError(null);
-      try {
-        const params = new URLSearchParams({
-          projectId,
-          branch: selectedBranchName,
-        });
-        const response = await fetch(`/api/board?${params.toString()}`);
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        const payload = (await response.json()) as BoardWithContext;
-        if (!cancelled) {
-          setBoardData(payload);
-        }
-      } catch (fetchError) {
-        console.error("[BoardPage] Failed to fetch board:", fetchError);
-        if (!cancelled) {
-          setBoardData(null);
-          setError("Impossible de charger le board pour cette branche.");
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
-      }
-    }
-
-    fetchBoard();
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, selectedBranchName, initialBoard]);
+  const navigateToBoard = useCallback(
+    (target: BoardDescriptor) => {
+      setRequestedCardId(null);
+      const nextUrl = buildBoardUrl(target, projectId, searchParams);
+      router.push(nextUrl);
+    },
+    [projectId, router, searchParams],
+  );
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -201,48 +159,104 @@ export default function BoardPageClient({
           <select
             id="branch-select"
             className="rounded border px-3 py-1 text-sm"
-            value={selectedBranchName}
+            value={branchSelection}
             onChange={(event) => {
               const nextBranch = event.target.value;
-              setSelectedBranchName(nextBranch);
-              setRequestedCardId(null);
-              updateQueryParams({
-                projectId,
-                branch: nextBranch,
-                card: null,
-              });
+              setBranchSelection(nextBranch);
+              const targetBranch = branches.find(
+                (entry) => entry.branchName === nextBranch,
+              );
+              if (targetBranch) {
+                navigateToBoard(targetBranch.branchBoard);
+              }
             }}
           >
             {branches.map((branch) => (
-              <option key={branch.branchDirName} value={branch.branchName}>
+              <option key={branch.branchName} value={branch.branchName}>
                 {branch.branchName}
               </option>
             ))}
           </select>
         </div>
-        {isLoading && (
-          <p className="text-sm text-muted-foreground">Chargement…</p>
-        )}
+        <div className="flex flex-col">
+          <label
+            htmlFor="board-select"
+            className="text-xs text-muted-foreground"
+          >
+            Board
+          </label>
+          <select
+            id="board-select"
+            className="rounded border px-3 py-1 text-sm"
+            value={boardSelection}
+            onChange={(event) => {
+              const targetValue = event.target.value;
+              setBoardSelection(targetValue);
+              const nextBoard = findBoardByIdentifier(branches, targetValue);
+              if (nextBoard) {
+                navigateToBoard(nextBoard);
+              }
+            }}
+            disabled={!currentBranch}
+          >
+            {(currentBranch
+              ? [currentBranch.branchBoard, ...currentBranch.isolatedBoards]
+              : []
+            ).map((boardDescriptor) => (
+              <option
+                key={getBoardIdentifier(boardDescriptor)}
+                value={getBoardIdentifier(boardDescriptor)}
+              >
+                {formatBoardLabel(boardDescriptor)}
+              </option>
+            ))}
+          </select>
+        </div>
       </header>
 
-      {error && (
-        <p className="px-6 py-2 text-sm text-destructive">{error}</p>
-      )}
-
-      {boardData ? (
-        <BoardShell
-          initialBoard={boardData}
-          requestedCardId={requestedCardId}
-        />
-      ) : (
-        !isLoading && (
-          <div className="flex flex-1 items-center justify-center">
-            <p className="text-sm text-muted-foreground">
-              Aucun board à afficher pour l’instant.
-            </p>
-          </div>
-        )
-      )}
+      <BoardShell initialBoard={board} requestedCardId={requestedCardId} />
     </div>
   );
+}
+
+function getBoardIdentifier(board: BoardDescriptor) {
+  return `${board.branchName}::${board.slug}`;
+}
+
+function formatBoardLabel(board: BoardDescriptor) {
+  if (board.kind === "branch") {
+    return `${board.branchName} (principal)`;
+  }
+  return `${board.branchName} / ${board.name}`;
+}
+
+function findBoardByIdentifier(
+  branches: BranchWithBoards[],
+  identifier: string,
+) {
+  for (const entry of branches) {
+    const candidates = [entry.branchBoard, ...entry.isolatedBoards];
+    for (const board of candidates) {
+      if (getBoardIdentifier(board) === identifier) {
+        return board;
+      }
+    }
+  }
+  return null;
+}
+
+function buildBoardUrl(
+  board: BoardDescriptor,
+  projectId: string,
+  searchParams: ReadonlyURLSearchParams,
+) {
+  const basePath =
+    board.kind === "branch"
+      ? `/boards/${board.branchName}/branch`
+      : `/boards/${board.branchName}/isolated/${board.slug}`;
+  const params = new URLSearchParams(searchParams.toString());
+  params.set("projectId", projectId);
+  params.delete("card");
+  const query = params.toString();
+  return query ? `${basePath}?${query}` : basePath;
 }

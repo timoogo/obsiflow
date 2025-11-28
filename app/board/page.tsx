@@ -1,40 +1,24 @@
-import BoardPageClient from "./BoardClient";
-import workspaces from "@/workspaces.json";
-import {
-  buildBranchContext,
-  getProjectSettings,
-  listBranches,
-  loadBoardForBranch,
-} from "@/lib/server/board";
-import type { BoardWithContext } from "@/lib/server/board/types";
+import { redirect } from "next/navigation";
 
-function resolveDefaultProjectId(): string {
-  const workspace = workspaces[0];
-  if (!workspace) {
-    throw new Error("No workspace defined in workspaces.json");
-  }
-  return (
-    (workspace as { id?: string; projectId?: string }).id ??
-    (workspace as { projectId?: string }).projectId ??
-    workspace.label ??
-    "default"
-  );
-}
+import {
+  discoverBranchesAndBoards,
+  type BranchWithBoards,
+} from "@/lib/server/board/board-filesystem";
+import { getProjectSettings, resolveDefaultProjectId } from "@/lib/server/board";
 
 type RawSearchParams = {
   projectId?: string;
   branch?: string;
+  board?: string;
+  card?: string;
 };
 
 type BoardPageProps = {
-  // IMPORTANT: maintenant c’est une Promise
   searchParams: Promise<RawSearchParams>;
 };
 
 export default async function BoardPage({ searchParams }: BoardPageProps) {
-  // On "unwrap" la Promise ici
   const params = await searchParams;
-
   const fallbackProjectId = resolveDefaultProjectId();
   let projectId = params?.projectId ?? fallbackProjectId;
 
@@ -50,32 +34,67 @@ export default async function BoardPage({ searchParams }: BoardPageProps) {
     settings = await getProjectSettings(projectId);
   }
 
-  const branches = await listBranches(projectId);
-  const branchNames = branches.map((branch) => branch.branchName);
-  const defaultBranch = settings.defaultBranch;
+  const workspaceRoot = settings.workspaceRoot ?? settings.projectRoot;
+  if (!workspaceRoot) {
+    throw new Error(
+      `Unable to determine workspace root for project '${projectId}'`,
+    );
+  }
 
-  const branchFromParams = params?.branch;
-  const initialBranch =
-    (branchFromParams && branchNames.includes(branchFromParams)
-      ? branchFromParams
-      : null) ??
-    (branchNames.includes(defaultBranch) ? defaultBranch : branchNames[0]) ??
-    defaultBranch;
+  const branches = await discoverBranchesAndBoards(workspaceRoot);
+  const targetBranch =
+    findBranch(branches, params?.branch) ??
+    branches[0] ??
+    null;
 
-  let initialBoard: BoardWithContext | null = null;
-  try {
-    const context = await buildBranchContext(projectId, initialBranch);
-    initialBoard = await loadBoardForBranch(context);
-  } catch (error) {
-    console.error("[BoardPage] Failed to load initial board:", error);
+  if (!targetBranch) {
+    throw new Error("No branches available to display boards.");
+  }
+
+  const targetBoard =
+    findBoard(targetBranch, params?.board) ?? targetBranch.branchBoard;
+
+  const url = buildBoardUrl(targetBoard, projectId, params?.card);
+  redirect(url);
+}
+
+function findBranch(
+  branches: BranchWithBoards[],
+  branchName?: string,
+) {
+  if (!branchName) return null;
+  return branches.find((entry) => entry.branchName === branchName) ?? null;
+}
+
+function findBoard(
+  branch: BranchWithBoards,
+  boardSlug?: string,
+) {
+  if (!boardSlug) return null;
+
+  if (branch.branchBoard.slug === boardSlug) {
+    return branch.branchBoard;
   }
 
   return (
-    <BoardPageClient
-      projectId={projectId}
-      initialBranch={initialBranch}
-      branches={branches}
-      initialBoard={initialBoard}
-    />
+    branch.isolatedBoards.find((board) => board.slug === boardSlug) ?? null
   );
+}
+
+function buildBoardUrl(
+  board: BranchWithBoards["branchBoard"],
+  projectId: string,
+  cardId?: string,
+) {
+  const basePath =
+    board.kind === "branch"
+      ? `/boards/${board.branchName}/branch`
+      : `/boards/${board.branchName}/isolated/${board.slug}`;
+  const params = new URLSearchParams();
+  params.set("projectId", projectId);
+  if (cardId) {
+    params.set("card", cardId);
+  }
+  const query = params.toString();
+  return query ? `${basePath}?${query}` : basePath;
 }

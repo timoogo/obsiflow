@@ -7,8 +7,34 @@ import type {
   BranchContext,
   BranchInfo,
 } from "./board/types";
+import type { BoardDescriptor } from "./board/board-filesystem";
+import { DEFAULT_COLUMNS, getColumnFsPath } from "./board/board-filesystem";
 import type { BoardDTO } from "@/lib/vault/types";
 import workspaces from "@/workspaces.json";
+
+type WorkspaceEntry = {
+  id?: string;
+  projectId?: string;
+  label?: string;
+  name?: string;
+  settingsPath: string;
+};
+
+const typedWorkspaces = workspaces as WorkspaceEntry[];
+
+export function resolveDefaultProjectId(): string {
+  const workspace = typedWorkspaces[0];
+  if (!workspace) {
+    throw new Error("No workspace defined in workspaces.json");
+  }
+  return (
+    workspace.id ??
+    workspace.projectId ??
+    workspace.label ??
+    workspace.name ??
+    "default"
+  );
+}
 
 export function mapBranchToDirName(branchName: string): string {
   return branchName.replaceAll("/", "__");
@@ -28,7 +54,7 @@ export async function readMarkdown(filePath: string) {
 }
 
 export async function getProjectSettings(projectId: string) {
-  const workspace = workspaces.find(
+  const workspace = typedWorkspaces.find(
     (entry) => entry.id === projectId || entry.projectId === projectId
   );
   if (!workspace) {
@@ -272,4 +298,205 @@ export async function loadBoardForBranch(
   }
 
   return board;
+}
+
+export async function loadBoard(
+  board: BoardDescriptor
+): Promise<BoardWithContext> {
+  const boardContext = await resolveBoardContext(board);
+  const columnsMeta = await collectBoardColumnsFromDescriptor(board);
+  const columnsOrder = buildBoardColumnsOrder(columnsMeta);
+
+  const normalizedBoard: BoardWithContext = {
+    workspace: boardContext.workspaceName,
+    projectId: boardContext.projectId,
+    projectName: boardContext.projectName,
+    columnsOrder,
+    columns: {},
+    cards: {},
+    invalidCards: [],
+    branchName: board.branchName,
+    branchDirName: board.branchName,
+    repoPath: boardContext.repoPath,
+  };
+
+  for (const columnId of columnsOrder) {
+    const meta = columnsMeta.get(columnId);
+    if (!meta) continue;
+    const columnSettings = await loadColumnSettings(meta);
+    const columnRelativePath = path.relative(
+      boardContext.projectRoot,
+      meta
+    );
+    const cardIds = await loadCardsForColumn(
+      columnId,
+      meta,
+      boardContext.projectRoot,
+      normalizedBoard
+    );
+
+    normalizedBoard.columns[columnId] = {
+      id: columnId,
+      path: columnRelativePath,
+      kind: determineColumnKind(columnId),
+      settings: columnSettings,
+      cardIds,
+    };
+  }
+
+  return normalizedBoard;
+}
+
+async function resolveBoardContext(board: BoardDescriptor) {
+  const { entry } = findWorkspaceForBoard(board.fsPath);
+  const projectId = resolveWorkspaceProjectId(entry);
+  const workspaceName = resolveWorkspaceName(entry, projectId);
+  const { projectRoot, repoPath, projectLabel } = await getProjectSettings(
+    projectId
+  );
+
+  return {
+    projectId,
+    projectName: String(projectLabel ?? workspaceName ?? projectId),
+    projectRoot,
+    repoPath,
+    workspaceName,
+  };
+}
+
+function findWorkspaceForBoard(boardPath: string) {
+  const normalizedBoardPath = path.resolve(boardPath);
+
+  for (const entry of typedWorkspaces) {
+    if (!entry.settingsPath) continue;
+    const workspaceRoot = path.resolve(path.dirname(entry.settingsPath));
+    if (isPathInside(workspaceRoot, normalizedBoardPath)) {
+      return { entry, workspaceRoot };
+    }
+  }
+
+  throw new Error(
+    `Workspace not found for board at path '${normalizedBoardPath}'`
+  );
+}
+
+function resolveWorkspaceProjectId(entry: WorkspaceEntry) {
+  const projectId = entry.id ?? entry.projectId;
+
+  if (!projectId) {
+    throw new Error(
+      `Workspace entry (${entry.settingsPath}) is missing both 'id' and 'projectId'`
+    );
+  }
+
+  return projectId;
+}
+
+function resolveWorkspaceName(entry: WorkspaceEntry, fallback: string) {
+  return entry.label ?? entry.name ?? fallback;
+}
+
+function isPathInside(parent: string, child: string) {
+  const relative = path.relative(parent, child);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+async function collectBoardColumnsFromDescriptor(
+  board: BoardDescriptor
+) {
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(board.fsPath, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`Board directory not found at '${board.fsPath}'`);
+    }
+    throw error;
+  }
+
+  const columns = new Map<string, string>();
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith("_")) continue;
+    columns.set(entry.name, getColumnFsPath(board, entry.name));
+  }
+
+  return columns;
+}
+
+function buildBoardColumnsOrder(columns: Map<string, string>) {
+  const preferred: string[] = [...DEFAULT_COLUMNS];
+  const extras = Array.from(columns.keys()).filter(
+    (columnId) => !preferred.includes(columnId)
+  );
+  extras.sort();
+  return [
+    ...preferred.filter((columnId) => columns.has(columnId)),
+    ...extras,
+  ];
+}
+
+function determineColumnKind(columnId: string): "core" | "custom" {
+  return (DEFAULT_COLUMNS as readonly string[]).includes(columnId)
+    ? "core"
+    : "custom";
+}
+
+async function loadCardsForColumn(
+  columnId: string,
+  columnDirPath: string,
+  projectRoot: string,
+  board: BoardWithContext
+) {
+  let entries: Dirent[] = [];
+  try {
+    entries = await fs.readdir(columnDirPath, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
+
+  const cardIds: string[] = [];
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (!entry.name.endsWith(".md")) continue;
+    if (entry.name.startsWith("_")) continue;
+
+    const cardPath = path.join(columnDirPath, entry.name);
+    const { frontmatter, content } = await readMarkdown(cardPath);
+    const cardId = path.basename(entry.name, path.extname(entry.name));
+    const { _sys, ...yaml } = frontmatter as Record<string, unknown> & {
+      _sys?: BoardDTO["cards"][string]["sys"];
+    };
+    const sys = _sys ?? createDefaultCardSys(cardId);
+
+    board.cards[cardId] = {
+      id: cardId,
+      columnId,
+      path: path.relative(projectRoot, cardPath),
+      yaml,
+      sys,
+      content: content.trim(),
+    };
+    cardIds.push(cardId);
+  }
+
+  return cardIds;
+}
+
+function createDefaultCardSys(cardId: string): BoardDTO["cards"][string]["sys"] {
+  const timestamp = new Date().toISOString();
+  return {
+    id: cardId,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    lastEditor: {
+      source: "ui",
+      at: timestamp,
+    },
+  };
 }
