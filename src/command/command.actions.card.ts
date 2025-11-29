@@ -1,4 +1,4 @@
-import type { CommandAction, CommandExecutionContext } from "@/command/command.types";
+import { CommandExecutionContext, CommandAction } from "./command.types";
 
 const CARD_ACTION_GROUP = "Actions de la card";
 
@@ -83,6 +83,20 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
         return cardActionHandlers.saveTemplate();
       },
     },
+    {
+      id: "card.open_in_obsidian",
+      label: "Ouvrir cette card dans Obsidian",
+      description: "Ouvre le fichier Markdown de cette card dans Obsidian.",
+      scope: "card",
+      group: CARD_ACTION_GROUP,
+      kind: "external",
+      run: (executionContext) => {
+        const handlers = executionContext.cardActionHandlers;
+        if (!handlers) return;
+        handlers.openInObsidian();
+      },
+    }
+    
   ];
 }
 

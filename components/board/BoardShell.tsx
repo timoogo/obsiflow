@@ -319,6 +319,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         onOpenChange={handleDialogChange}
         card={selectedCard}
         projectId={projectId}
+        relativePath={selectedCard?.path ?? null}
         boardId={board?.branchName ?? null}
         onSaved={reloadBoard}
       />

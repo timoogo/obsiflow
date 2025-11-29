@@ -20,6 +20,7 @@ export type CardDialogProps = {
   onOpenChange: (open: boolean) => void;
   card: Card | null;
   projectId: string | null;
+  relativePath: string | null;
   boardId: string | null;
   onSaved: () => Promise<void> | void;
 };
@@ -29,6 +30,7 @@ export function CardDialog({
   onOpenChange,
   card,
   projectId,
+  relativePath,
   boardId,
   onSaved,
 }: CardDialogProps) {
@@ -220,6 +222,18 @@ export function CardDialog({
 
     // On construit l'objet handlers exposé au Command Center
     const handlers: CardActionHandlers = {
+      openInObsidian: () => {
+        console.log("[CardDialog] openInObsidian called");
+        void fetch("/api/obsidian/open-card", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId,      // connu dans ton dialog
+            relativePath,   // chemin de la card dans le vault
+          }),
+        });
+      },
+      
       isInsideModule: interactionMode === "inside-module",
       isMetadataVisible: showMetadata,
 

@@ -52,6 +52,8 @@ type CardActionHandlers = {
   addFileContext: () => void;
   toggleMetadata: () => void;
   saveTemplate: () => Promise<void> | void;
+
+  openInObsidian: () => void;
 };
 
 export type CommandScope = CommandScopeDefinition;
