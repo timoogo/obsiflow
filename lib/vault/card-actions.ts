@@ -122,30 +122,44 @@ export async function moveCardFile(
   relativeCardPath: string,
   targetColumnId: string
 ): Promise<void> {
+  // Chemin absolu actuel du fichier
   const absPath = getAbsCardPath(projectId, relativeCardPath);
   const projectAbsPath = getProjectAbsPath(projectId);
 
+  // Chemin du répertoire actuel, relatif au projet
+  const currentDirAbs = path.dirname(absPath);
+  const currentDirRelative = path.relative(projectAbsPath, currentDirAbs);
+  // ex: "branches/feat__harmonisation-site-v1/isolated/default/todo"
+
+  const segments = currentDirRelative.split(path.sep);
+  const branchRootRelative = segments.slice(0, -1).join(path.sep); // sans la colonne
+  // ex: "branches/feat__harmonisation-site-v1/isolated/default"
+
   const isCoreColumn = ["todo", "doing", "done"].includes(targetColumnId);
-  // Construct target directory relative to project path
-  const targetDirRelative = isCoreColumn
+  const targetColumnDirName = isCoreColumn
     ? targetColumnId
     : path.join("_extras", targetColumnId);
+
+  // Nouveau dossier (même branche, autre colonne)
+  const targetDirRelative = path.join(branchRootRelative, targetColumnDirName);
   const targetAbsDir = path.join(projectAbsPath, targetDirRelative);
 
   const newPath = path.join(targetAbsDir, path.basename(absPath));
 
-  // Update _sys.lastColumn in the file before moving
+  // Met à jour _sys avant de bouger le fichier
   const fileContent = await fs.readFile(absPath, "utf-8");
   const { data, content } = matter(fileContent);
   updateSysFields(data, targetColumnId);
   const newFileContent = matter.stringify(content, data);
   await fs.writeFile(absPath, newFileContent);
 
-  // Ensure target directory exists before moving
+  // Crée le dossier de destination
   await fs.mkdir(targetAbsDir, { recursive: true });
-  // Move the file
+
+  // Déplace le fichier
   await fs.rename(absPath, newPath);
 }
+
 
 /**
  * Restores an invalid card to its original column.

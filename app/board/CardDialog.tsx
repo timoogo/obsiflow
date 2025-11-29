@@ -23,6 +23,7 @@ export type CardDialogProps = {
   relativePath: string | null;
   boardId: string | null;
   onSaved: () => Promise<void> | void;
+  onOpenInObsidian?: () => void;
 };
 
 export function CardDialog({
@@ -33,6 +34,7 @@ export function CardDialog({
   relativePath,
   boardId,
   onSaved,
+  onOpenInObsidian,
 }: CardDialogProps) {
   const [title, setTitle] = useState<string>(
     typeof card?.yaml?.title === "string" ? card.yaml.title : ""
@@ -223,17 +225,10 @@ export function CardDialog({
     // On construit l'objet handlers exposé au Command Center
     const handlers: CardActionHandlers = {
       openInObsidian: () => {
-        console.log("[CardDialog] openInObsidian called");
-        void fetch("/api/obsidian/open-card", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId,      // connu dans ton dialog
-            relativePath,   // chemin de la card dans le vault
-          }),
-        });
+        if (!onOpenInObsidian) return;
+        onOpenInObsidian();
       },
-      
+
       isInsideModule: interactionMode === "inside-module",
       isMetadataVisible: showMetadata,
 
@@ -283,6 +278,7 @@ export function CardDialog({
     interactionMode,
     open,
     projectId,
+    onOpenInObsidian,
     registerCardActionHandlers,
     setCommandBoardContext,
     setCommandCardContext,
@@ -342,6 +338,15 @@ export function CardDialog({
                     <p className="font-mono text-xs text-muted-foreground">
                       {card.path}
                     </p>
+                    {onOpenInObsidian && (
+                      <button
+                        type="button"
+                        className="inline-flex w-fit items-center rounded border border-primary/40 px-3 py-1 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+                        onClick={onOpenInObsidian}
+                      >
+                        Ouvrir dans Obsidian
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (

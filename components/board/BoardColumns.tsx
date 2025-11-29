@@ -26,6 +26,7 @@ export type BoardColumnsProps = {
   onOpenCard: (card: CardView) => void;
   onMoveCard: (card: CardView, targetColumnId: string) => void | Promise<void>;
   onDeleteCard: (card: CardView) => void | Promise<void>;
+  onOpenInObsidian: (card: CardView) => void;
   isBusy?: boolean;
 };
 
@@ -36,6 +37,7 @@ type BoardCardProps = {
   onOpenCard: (card: CardView) => void;
   onMoveCard: (card: CardView, targetColumnId: string) => void | Promise<void>;
   onDeleteCard: (card: CardView) => void | Promise<void>;
+  onOpenInObsidian: (card: CardView) => void;
   isBusy?: boolean;
 };
 
@@ -46,6 +48,7 @@ function BoardCard({
   onOpenCard,
   onMoveCard,
   onDeleteCard,
+  onOpenInObsidian,
   isBusy,
 }: BoardCardProps) {
   const moveTargets = columns.filter((column) => column.id !== currentColumnId);
@@ -54,7 +57,10 @@ function BoardCard({
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <article className="rounded-md border bg-background p-3 text-sm shadow-sm transition hover:border-primary">
+        <article
+          className="rounded-md border bg-background p-3 text-sm shadow-sm transition hover:border-primary"
+          onDoubleClick={() => onOpenCard(card)}
+        >
           <p className="font-medium leading-tight">{card.displayTitle}</p>
           {card.descriptionPreview && (
             <p className="mt-2 text-xs text-muted-foreground">
@@ -73,6 +79,16 @@ function BoardCard({
           }}
         >
           Ouvrir la carte
+        </ContextMenuItem>
+        <ContextMenuItem
+          inset
+          disabled={disabled}
+          onSelect={(event) => {
+            event.preventDefault();
+            onOpenInObsidian(card);
+          }}
+        >
+          Ouvrir dans Obsidian
         </ContextMenuItem>
         <ContextMenuSub>
           <ContextMenuSubTrigger inset disabled={disabled}>
@@ -120,6 +136,7 @@ export default function BoardColumns({
   onOpenCard,
   onMoveCard,
   onDeleteCard,
+  onOpenInObsidian,
   isBusy,
 }: BoardColumnsProps) {
   // TODO: remplace par ton vrai état de preview
@@ -153,6 +170,7 @@ export default function BoardColumns({
                   onOpenCard={onOpenCard}
                   onMoveCard={onMoveCard}
                   onDeleteCard={onDeleteCard}
+                  onOpenInObsidian={onOpenInObsidian}
                   isBusy={isBusy}
                 />
               ))

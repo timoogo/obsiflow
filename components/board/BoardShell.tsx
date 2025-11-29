@@ -64,6 +64,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const repoPath = board?.repoPath ?? null;
 
   useEffect(() => {
     setBoard(initialBoard);
@@ -140,6 +141,25 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       descriptionPreview: getCardExcerpt(card),
     }));
   }, [board]);
+
+  const openCardPathInObsidian = useCallback(
+    (relativePath?: string | null) => {
+      if (!relativePath || !repoPath || typeof window === "undefined") {
+        return;
+      }
+  
+      const sanitizedRoot = repoPath.replace(/\/+$/, "");
+      const sanitizedRelative = relativePath.replace(/^\/+/, "");
+  
+      const targetPath = `${sanitizedRoot}/${sanitizedRelative}`;
+      const url = `obsidian://open?path=${encodeURIComponent(targetPath)}`;
+  
+      // Important : ne PAS utiliser window.open(url)
+      window.location.href = url;
+    },
+    [repoPath],
+  );
+  
 
   const reloadBoard = useCallback(async () => {
     if (!board) {
@@ -311,6 +331,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         onOpenCard={handleOpenCard}
         onMoveCard={handleMoveCard}
         onDeleteCard={handleDeleteCard}
+        onOpenInObsidian={(card) => openCardPathInObsidian(card.path)}
         isBusy={isMutating || isReloading}
       />
 
@@ -322,6 +343,11 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         relativePath={selectedCard?.path ?? null}
         boardId={board?.branchName ?? null}
         onSaved={reloadBoard}
+        onOpenInObsidian={
+          selectedCard?.path
+            ? () => openCardPathInObsidian(selectedCard.path)
+            : undefined
+        }
       />
     </div>
   );
