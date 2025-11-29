@@ -1,8 +1,8 @@
 "use client";
 
 import { CardActionHandlers } from "@/command/command.types";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCommandCenterStore } from "@/store/command-center.store";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Card,
@@ -24,15 +24,30 @@ export type CardDialogProps = {
   onSaved: () => Promise<void> | void;
 };
 
-export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSaved }: CardDialogProps) {
-  const [title, setTitle] = useState<string>(typeof card?.yaml?.title === "string" ? card.yaml.title : "");
+export function CardDialog({
+  open,
+  onOpenChange,
+  card,
+  projectId,
+  boardId,
+  onSaved,
+}: CardDialogProps) {
+  const [title, setTitle] = useState<string>(
+    typeof card?.yaml?.title === "string" ? card.yaml.title : ""
+  );
   const [showMetadata, setShowMetadata] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const setCommandCardContext = useCommandCenterStore((state) => state.setCardContext);
-  const setCommandBoardContext = useCommandCenterStore((state) => state.setBoardContext);
-  const registerCardActionHandlers = useCommandCenterStore((state) => state.registerCardActionHandlers);
+  const setCommandCardContext = useCommandCenterStore(
+    (state) => state.setCardContext
+  );
+  const setCommandBoardContext = useCommandCenterStore(
+    (state) => state.setBoardContext
+  );
+  const registerCardActionHandlers = useCommandCenterStore(
+    (state) => state.registerCardActionHandlers
+  );
   const {
     modules,
     setModules,
@@ -82,7 +97,12 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
         setInteractionMode("modules-list");
       }
     },
-    [baseRemoveModule, selectedModuleId, setInteractionMode, setSelectedModuleId],
+    [
+      baseRemoveModule,
+      selectedModuleId,
+      setInteractionMode,
+      setSelectedModuleId,
+    ]
   );
 
   const addChecklistModule = useCallback(() => {
@@ -138,7 +158,9 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
   useEffect(() => {
     setTitle(typeof card?.yaml?.title === "string" ? card.yaml.title : "");
     setIsEditingTitle(false);
-    const parsedModules = card ? sanitizeModules(parseModulesFromCard(card)) : [];
+    const parsedModules = card
+      ? sanitizeModules(parseModulesFromCard(card))
+      : [];
     setModules(parsedModules);
     setSelectedModuleId(parsedModules[0]?.id ?? null);
     setInteractionMode("modules-list");
@@ -158,7 +180,12 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
         });
       }
     },
-    [baseHandleModuleDrop, focusFirstInteractiveElement, focusModuleContainer, setSelectedModuleId],
+    [
+      baseHandleModuleDrop,
+      focusFirstInteractiveElement,
+      focusModuleContainer,
+      setSelectedModuleId,
+    ]
   );
 
   useEffect(() => {
@@ -185,17 +212,17 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
       }
       return;
     }
-  
+
     // Contexte card pour le Command Center
     if (boardId) {
       setCommandCardContext(projectId, boardId, card.id);
     }
-  
+
     // On construit l'objet handlers exposé au Command Center
     const handlers: CardActionHandlers = {
       isInsideModule: interactionMode === "inside-module",
       isMetadataVisible: showMetadata,
-  
+
       // À adapter si tu as déjà une fonction dédiée
       toggleInsideModule: () => {
         // Exemple : si tu as un setInteractionMode dans ton composant,
@@ -205,25 +232,25 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
         // );
         console.warn("[CardDialog] toggleInsideModule non implémenté");
       },
-  
+
       addChecklist: addChecklistModule,
       addMeetingNotes: addMeetingNotesModule,
       addTextarea: addTextareaModule,
       addFileContext: addFileContextModule,
-  
+
       // Pareil : à brancher sur ta vraie logique d’affichage des métadatas
       toggleMetadata: () => {
         // Exemple :
         // setShowMetadata((prev) => !prev);
         console.warn("[CardDialog] toggleMetadata non implémenté");
       },
-  
+
       saveTemplate: handleSaveTemplate,
     };
-  
+
     // On enregistre les handlers pour le Command Center
     registerCardActionHandlers(handlers);
-  
+
     // Cleanup : on reset les handlers et on repasse en contexte board
     return () => {
       registerCardActionHandlers(null);
@@ -247,8 +274,6 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
     setCommandCardContext,
     showMetadata,
   ]);
-  
-
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -257,13 +282,20 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
         <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-50 h-[90vh] w-full max-w-5xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border bg-background shadow-xl">
           <div className="flex h-full flex-col">
             <header className="border-b px-6 py-4">
+              <DialogPrimitive.Title className="sr-only">
+                {title?.trim() || "Titre de la carte"}
+              </DialogPrimitive.Title>
               {card ? (
                 <div className="space-y-1">
                   <div className="flex items-center gap-3 text-xs uppercase tracking-wide text-muted-foreground">
                     <span className="rounded bg-primary/10 px-2 py-1 text-primary">
-                      {typeof card.yaml?.type === "string" ? card.yaml.type : "—"}
+                      {typeof card.yaml?.type === "string"
+                        ? card.yaml.type
+                        : "—"}
                     </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">{card.id}</span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {card.id}
+                    </span>
                   </div>
                   <div className="flex flex-col gap-1">
                     {isEditingTitle ? (
@@ -293,11 +325,15 @@ export function CardDialog({ open, onOpenChange, card, projectId, boardId, onSav
                         {title?.trim() || "Titre de la carte"}
                       </button>
                     )}
-                    <p className="font-mono text-xs text-muted-foreground">{card.path}</p>
+                    <p className="font-mono text-xs text-muted-foreground">
+                      {card.path}
+                    </p>
                   </div>
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground">Sélectionne une carte pour démarrer.</p>
+                <p className="text-sm text-muted-foreground">
+                  Sélectionne une carte pour démarrer.
+                </p>
               )}
             </header>
 
