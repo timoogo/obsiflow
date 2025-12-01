@@ -27,6 +27,9 @@ export type BoardColumnsProps = {
   onMoveCard: (card: CardView, targetColumnId: string) => void | Promise<void>;
   onDeleteCard: (card: CardView) => void | Promise<void>;
   onOpenInObsidian: (card: CardView) => void;
+  onColumnCreateCard?: (columnId: string) => void;
+  onColumnRename?: (columnId: string) => void;
+  onColumnDelete?: (columnId: string) => void;
   isBusy?: boolean;
 };
 
@@ -137,6 +140,9 @@ export default function BoardColumns({
   onMoveCard,
   onDeleteCard,
   onOpenInObsidian,
+  onColumnCreateCard,
+  onColumnRename,
+  onColumnDelete,
   isBusy,
 }: BoardColumnsProps) {
   // TODO: remplace par ton vrai état de preview
@@ -145,38 +151,70 @@ export default function BoardColumns({
   return (
     <div className="flex flex-1 gap-4 overflow-x-auto p-4">
       {columns.map((column) => (
-        <section
-          key={column.id}
-          className="flex w-80 flex-col rounded-md border bg-card"
-        >
-          <div className="flex items-center justify-between border-b px-3 py-2">
-            <h2 className="text-sm font-medium">{column.label}</h2>
-            <span className="text-xs text-muted-foreground">
-              {column.cards.length}
-            </span>
-          </div>
-          <div className="flex flex-1 flex-col gap-2 p-3">
-            {column.cards.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                Aucune carte dans cette colonne.
-              </p>
-            ) : (
-              column.cards.map((card) => (
-                <BoardCard
-                  key={card.id}
-                  card={card}
-                  columns={columns}
-                  currentColumnId={column.id}
-                  onOpenCard={onOpenCard}
-                  onMoveCard={onMoveCard}
-                  onDeleteCard={onDeleteCard}
-                  onOpenInObsidian={onOpenInObsidian}
-                  isBusy={isBusy}
-                />
-              ))
-            )}
-          </div>
-        </section>
+        <ContextMenu key={column.id}>
+          <ContextMenuTrigger asChild>
+            <section className="flex w-80 flex-col rounded-md border bg-card">
+              <div className="flex items-center justify-between border-b px-3 py-2">
+                <h2 className="text-sm font-medium">{column.label}</h2>
+                <span className="text-xs text-muted-foreground">
+                  {column.cards.length}
+                </span>
+              </div>
+              <div className="flex flex-1 flex-col gap-2 p-3">
+                {column.cards.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    Aucune carte dans cette colonne.
+                  </p>
+                ) : (
+                  column.cards.map((card) => (
+                    <BoardCard
+                      key={card.id}
+                      card={card}
+                      columns={columns}
+                      currentColumnId={column.id}
+                      onOpenCard={onOpenCard}
+                      onMoveCard={onMoveCard}
+                      onDeleteCard={onDeleteCard}
+                      onOpenInObsidian={onOpenInObsidian}
+                      isBusy={isBusy}
+                    />
+                  ))
+                )}
+              </div>
+            </section>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem
+              disabled={Boolean(isBusy)}
+              onSelect={(event) => {
+                event.preventDefault();
+                onColumnCreateCard?.(column.id);
+              }}
+            >
+              Créer une card dans cette colonne
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              disabled={Boolean(isBusy)}
+              onSelect={(event) => {
+                event.preventDefault();
+                onColumnRename?.(column.id);
+              }}
+            >
+              Renommer la colonne
+            </ContextMenuItem>
+            <ContextMenuItem
+              className="text-destructive"
+              disabled={Boolean(isBusy)}
+              onSelect={(event) => {
+                event.preventDefault();
+                onColumnDelete?.(column.id);
+              }}
+            >
+              Supprimer la colonne
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
       ))}
 
       {/* Aperçu du node, déplacé dans un composant dédié */}

@@ -14,6 +14,7 @@ import { ModulesPanel } from "./CardDialog.ModulesPanel";
 import { useCardKeyboardNavigation } from "./useCardKeyboardNavigation";
 import { useCardModules } from "./useCardModules";
 import { useCardSaving } from "./useCardSaving";
+import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 
 export type CardDialogProps = {
   open: boolean;
@@ -22,6 +23,7 @@ export type CardDialogProps = {
   projectId: string | null;
   relativePath: string | null;
   boardId: string | null;
+  descriptor: BoardDescriptor | null;
   onSaved: () => Promise<void> | void;
   onOpenInObsidian?: () => void;
 };
@@ -33,6 +35,7 @@ export function CardDialog({
   projectId,
   relativePath,
   boardId,
+  descriptor,
   onSaved,
   onOpenInObsidian,
 }: CardDialogProps) {
@@ -152,8 +155,7 @@ export function CardDialog({
     setError,
   } = useCardSaving({
     card,
-    projectId,
-    boardId,
+    descriptor,
     title,
     modules,
     onSaved,

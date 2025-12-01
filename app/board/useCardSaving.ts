@@ -1,11 +1,15 @@
 import { useCallback, useMemo, useState } from "react";
 import type { Card, Module } from "./card-modules.logic";
-import { renderModulesToMarkdown, serializeModulesForYaml } from "./card-modules.logic";
+import {
+  renderModulesToMarkdown,
+  serializeModulesForYaml,
+} from "./card-modules.logic";
+import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
+import { descriptorToIdentifier } from "@/lib/obsiflow/board.identity";
 
 type UseCardSavingParams = {
   card: Card | null;
-  projectId: string | null;
-  boardId: string | null;
+  descriptor: BoardDescriptor | null;
   title: string;
   modules: Module[];
   onSaved?: () => Promise<void> | void;
@@ -13,8 +17,7 @@ type UseCardSavingParams = {
 
 export function useCardSaving({
   card,
-  projectId,
-  boardId,
+  descriptor,
   title,
   modules,
   onSaved,
@@ -40,10 +43,10 @@ export function useCardSaving({
     }
   }, [card, modules]);
 
-  const disabled = !card || !projectId || isSaving;
+  const disabled = !card || !descriptor || isSaving;
 
   const handleSave = useCallback(async () => {
-    if (!card || !projectId) return false;
+    if (!card || !descriptor) return false;
     setIsSaving(true);
     setError(null);
     try {
@@ -56,7 +59,10 @@ export function useCardSaving({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          projectId,
+          projectId: descriptor.projectId,
+          branch: descriptor.branchName,
+          mode: descriptor.mode,
+          slug: descriptor.slug,
           path: card.path,
           title,
           content: finalMarkdown,
@@ -77,18 +83,19 @@ export function useCardSaving({
     } finally {
       setIsSaving(false);
     }
-  }, [card, finalMarkdown, modules, onSaved, projectId, title]);
+  }, [card, descriptor, finalMarkdown, modules, onSaved, title]);
 
   const handleSaveTemplate = useCallback(async () => {
-    if (!card || !projectId) return;
+    if (!card || !descriptor) return;
     try {
+      const boardIdentifier = descriptorToIdentifier(descriptor);
       const response = await fetch("/api/card-templates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           templateName: title?.trim() || card.id,
-          projectId,
-          boardId,
+          projectId: descriptor.projectId,
+          boardId: boardIdentifier,
           cardId: card.id,
           modules: serializeModulesForYaml(modules),
           content: finalMarkdown,
@@ -109,7 +116,7 @@ export function useCardSaving({
       setError(message);
       throw templateError;
     }
-  }, [boardId, card, finalMarkdown, modules, projectId, title]);
+  }, [card, descriptor, finalMarkdown, modules, title]);
 
   return {
     disabled,

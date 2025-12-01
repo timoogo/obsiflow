@@ -325,6 +325,20 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     [mutateBoard]
   );
 
+  const handleCreateCardInColumn = useCallback(
+    async (columnId: string) => {
+      try {
+        await mutateBoard("/api/cards/create", {
+          columnId,
+          type: "task",
+        });
+      } catch {
+        // errors handled in mutateBoard
+      }
+    },
+    [mutateBoard]
+  );
+
   useEffect(() => {
     if (typeof window === "undefined" || !descriptor) return;
     const handleReloadRequest = () => {
@@ -358,6 +372,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         onMoveCard={handleMoveCard}
         onDeleteCard={handleDeleteCard}
         onOpenInObsidian={(card) => openCardPathInObsidian(card.path)}
+        onColumnCreateCard={handleCreateCardInColumn}
         isBusy={isMutating || isReloading}
       />
 
@@ -368,6 +383,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         projectId={projectId}
         relativePath={selectedCard?.path ?? null}
         boardId={boardIdentifier}
+        descriptor={descriptor ?? null}
         onSaved={reloadBoard}
         onOpenInObsidian={
           selectedCard?.path

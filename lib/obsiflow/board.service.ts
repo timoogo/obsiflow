@@ -12,6 +12,7 @@ import {
   createCard,
   deleteCardFile,
   moveCardFile,
+  updateCard as updateCardFile,
 } from "@/lib/vault/card-actions";
 
 type ExtendedProjectSettings = Awaited<
@@ -104,4 +105,24 @@ export async function deleteCard(
   { cardPath }: DeleteCardParams
 ): Promise<void> {
   await deleteCardFile(descriptor.projectId, cardPath);
+}
+
+type UpdateCardParams = {
+  cardPath: string;
+  title?: string;
+  content: string;
+  metadata?: Record<string, unknown>;
+};
+
+export async function updateCardContent(
+  descriptor: BoardDescriptor,
+  { cardPath, title, content, metadata }: UpdateCardParams
+): Promise<void> {
+  await updateCardFile(
+    descriptor.projectId,
+    cardPath,
+    title,
+    content,
+    metadata
+  );
 }
