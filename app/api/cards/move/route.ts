@@ -1,16 +1,33 @@
 import { NextResponse } from "next/server";
-import { moveCardFile } from "@/lib/vault/card-actions";
+import { descriptorFromPayload } from "@/lib/obsiflow/board.identity";
+import { moveCard } from "@/lib/obsiflow/board.service";
 
 export async function POST(request: Request) {
   try {
-    const { projectId, cardPath, targetColumnId } = await request.json();
-    if (!projectId || !cardPath || !targetColumnId) {
+    const {
+      projectId,
+      branch,
+      mode,
+      slug,
+      cardPath,
+      targetColumnId,
+    } = await request.json();
+    if (!projectId || !branch || !cardPath || !targetColumnId) {
       return NextResponse.json(
-        { success: false, error: "Missing projectId, cardPath or targetColumnId" },
+        {
+          success: false,
+          error: "Missing projectId, branch, cardPath or targetColumnId",
+        },
         { status: 400 }
       );
     }
-    await moveCardFile(projectId, cardPath, targetColumnId);
+    const descriptor = descriptorFromPayload({
+      projectId,
+      branch,
+      mode,
+      slug,
+    });
+    await moveCard(descriptor, { cardPath, targetColumnId });
     return NextResponse.json({ success: true });
   } catch (e: any) {
     console.error("Failed to move card:", e);

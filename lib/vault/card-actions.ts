@@ -209,7 +209,8 @@ export async function createCard(
   columnId: string,
   type: string,
   title?: string,
-  content?: string
+  content?: string,
+  metadata?: Record<string, unknown>,
 ): Promise<void> {
   const projectAbsPath = getProjectAbsPath(projectId);
 
@@ -225,25 +226,29 @@ export async function createCard(
 
   // Get template content
   const templateContent = await getCardTemplate(type, projectAbsPath);
-  const { data, content: templateBody } = matter(templateContent);
+  const { data: templateData, content: templateBody } = matter(templateContent);
+  const initialData = {
+    ...templateData,
+    ...(metadata ?? {}),
+  };
 
   // Inject provided title and content
-  data.type = type; // Ensure type is correct even if template overrides
-  if (title) data.title = title;
+  initialData.type = type; // Ensure type is correct even if template overrides
+  if (title) initialData.title = title;
   
   const finalContent = content ?? templateBody; // Use provided content, else template body
 
   // Generate sys fields
-  updateSysFields(data, columnId);
-  data._sys.id = crypto.randomUUID(); // Explicitly set for new card
+  updateSysFields(initialData, columnId);
+  initialData._sys.id = crypto.randomUUID(); // Explicitly set for new card
 
   // Generate file name: <type>-<shortid>.md
-  const shortId = data._sys.id.substring(0, 8);
+  const shortId = initialData._sys.id.substring(0, 8);
   const fileName = `${type}-${shortId}.md`;
   const newCardAbsPath = path.join(columnAbsPath, fileName);
 
   // Write the new card file
-  const fileContent = matter.stringify(finalContent, data);
+  const fileContent = matter.stringify(finalContent, initialData);
   await fs.writeFile(newCardAbsPath, fileContent);
 }
 

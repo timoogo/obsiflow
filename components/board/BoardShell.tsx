@@ -3,6 +3,7 @@
 import { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { BoardWithContext } from "@/lib/server/board/types";
+import { descriptorToIdentifier, descriptorToQuery } from "@/lib/obsiflow/board.identity";
 import BoardHeader from "./BoardHeader";
 import BoardColumns from "./BoardColumns";
 import { CardDialog } from "@/app/board/CardDialog";
@@ -70,8 +71,10 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     setBoard(initialBoard);
   }, [initialBoard]);
 
-  const projectId = board?.projectId ?? null;
-  const branchName = board?.branchName ?? null;
+  const descriptor = board?.descriptor ?? null;
+  const projectId = descriptor?.projectId ?? null;
+  const branchName = descriptor?.branchName ?? null;
+  const boardIdentifier = descriptor ? descriptorToIdentifier(descriptor) : null;
 
   const updateQueryParams = useCallback(
     (patch: Record<string, string | null>, options?: { replace?: boolean }) => {
@@ -162,24 +165,26 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   
 
   const reloadBoard = useCallback(async () => {
-    if (!board) {
-      throw new Error("Board not loaded");
+    if (!descriptor) {
+      console.warn("[BoardShell] reloadBoard without descriptor");
+      return;
     }
     setIsReloading(true);
     setActionError(null);
     try {
-      const params = new URLSearchParams({
-        projectId: board.projectId,
-        branch: board.branchName,
-      });
+      const params = descriptorToQuery(descriptor);
       const response = await fetch(`/api/board?${params.toString()}`, {
         cache: "no-store",
       });
-      if (!response.ok) {
-        throw new Error("Impossible de recharger le board");
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload) {
+        const reason =
+          payload && typeof payload === "object" && "error" in payload
+            ? (payload as { error?: string }).error
+            : null;
+        throw new Error(reason ?? "Impossible de recharger le board");
       }
-      const payload = (await response.json()) as BoardWithContext;
-      setBoard(payload);
+      setBoard(payload as BoardWithContext);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Erreur lors du rechargement";
@@ -189,11 +194,13 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     } finally {
       setIsReloading(false);
     }
-  }, [board]);
+  }, [descriptor]);
 
   const mutateBoard = useCallback(
-    async (endpoint: string, body: Record<string, string>) => {
-      if (!projectId) throw new Error("Project not loaded");
+    async (endpoint: string, body: Record<string, unknown>) => {
+      if (!descriptor) {
+        throw new Error("Board descriptor is missing");
+      }
       setIsMutating(true);
       setActionError(null);
       try {
@@ -201,7 +208,10 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            projectId,
+            projectId: descriptor.projectId,
+            branch: descriptor.branchName,
+            mode: descriptor.mode,
+            slug: descriptor.slug,
             ...body,
           }),
         });
@@ -222,7 +232,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         setIsMutating(false);
       }
     },
-    [projectId, reloadBoard]
+    [descriptor, reloadBoard]
   );
 
   const openCard = useCallback(
@@ -315,6 +325,22 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     [mutateBoard]
   );
 
+  useEffect(() => {
+    if (typeof window === "undefined" || !descriptor) return;
+    const handleReloadRequest = () => {
+      void reloadBoard().catch((error) =>
+        console.error("[BoardShell] reload request failed", error)
+      );
+    };
+    window.addEventListener("obsiflow:board-reload-request", handleReloadRequest);
+    return () => {
+      window.removeEventListener(
+        "obsiflow:board-reload-request",
+        handleReloadRequest
+      );
+    };
+  }, [descriptor, reloadBoard]);
+
   return (
     <div className="flex min-h-screen flex-col">
       <BoardHeader />
@@ -341,7 +367,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         card={selectedCard}
         projectId={projectId}
         relativePath={selectedCard?.path ?? null}
-        boardId={board?.branchName ?? null}
+        boardId={boardIdentifier}
         onSaved={reloadBoard}
         onOpenInObsidian={
           selectedCard?.path

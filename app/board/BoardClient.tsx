@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState } from "react";
 import BoardShell from "@/components/board/BoardShell";
 import { BoardSelector } from "@/components/BoardSelector";
 import type {
-  BoardDescriptor,
+  FilesystemBoardDescriptor,
   BranchWithBoards,
 } from "@/lib/server/board/board-filesystem";
 import type { BoardWithContext } from "@/lib/server/board/types";
@@ -20,7 +20,7 @@ import { useCommandCenterStore } from "@/store/command-center.store";
 type BoardPageClientProps = {
   projectId: string;
   board: BoardWithContext;
-  currentBoard: BoardDescriptor;
+  currentBoard: FilesystemBoardDescriptor;
   branches: BranchWithBoards[];
 };
 
@@ -127,7 +127,7 @@ export default function BoardPageClient({
   }, [projectId, searchParams, updateQueryParams]);
 
   const navigateToBoard = useCallback(
-    (target: BoardDescriptor) => {
+    (target: FilesystemBoardDescriptor) => {
       setRequestedCardId(null);
       const nextUrl = buildBoardUrl(target, projectId, searchParams);
       router.push(nextUrl);
@@ -158,12 +158,12 @@ export default function BoardPageClient({
   
 }
 
-function getBoardIdentifier(board: BoardDescriptor) {
+function getBoardIdentifier(board: FilesystemBoardDescriptor) {
   return `${board.branchName}::${board.slug}`;
 }
 
 function buildBoardUrl(
-  board: BoardDescriptor,
+  board: FilesystemBoardDescriptor,
   projectId: string,
   searchParams: ReadonlyURLSearchParams
 ) {

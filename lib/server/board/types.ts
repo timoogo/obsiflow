@@ -1,4 +1,5 @@
 import type { BoardDTO } from "@/lib/vault/types";
+import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 
 export type BranchContext = {
   projectId: string;
@@ -21,4 +22,5 @@ export type BoardWithContext = BoardDTO & {
   branchName: string;
   branchDirName: string;
   repoPath: string;
+  descriptor: BoardDescriptor;
 };

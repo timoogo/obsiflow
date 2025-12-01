@@ -7,7 +7,7 @@ import type {
   BranchContext,
   BranchInfo,
 } from "./board/types";
-import type { BoardDescriptor } from "./board/board-filesystem";
+import type { FilesystemBoardDescriptor } from "./board/board-filesystem";
 import { DEFAULT_COLUMNS, getColumnFsPath } from "./board/board-filesystem";
 import type { BoardDTO } from "@/lib/vault/types";
 import workspaces from "@/workspaces.json";
@@ -241,6 +241,11 @@ export async function loadBoardForBranch(
     branchName: context.branchName,
     branchDirName: context.branchDirName,
     repoPath: context.repoPath,
+    descriptor: {
+      projectId: context.projectId,
+      branchName: context.branchName,
+      mode: "branch",
+    },
   };
 
   for (const columnId of columnsOrder) {
@@ -301,7 +306,7 @@ export async function loadBoardForBranch(
 }
 
 export async function loadBoard(
-  board: BoardDescriptor
+  board: FilesystemBoardDescriptor
 ): Promise<BoardWithContext> {
   const boardContext = await resolveBoardContext(board);
   const columnsMeta = await collectBoardColumnsFromDescriptor(board);
@@ -318,6 +323,12 @@ export async function loadBoard(
     branchName: board.branchName,
     branchDirName: board.branchName,
     repoPath: boardContext.repoPath,
+    descriptor: {
+      projectId: boardContext.projectId,
+      branchName: board.branchName,
+      mode: board.kind === "isolated" ? "isolated" : "branch",
+      slug: board.kind === "isolated" ? board.slug : undefined,
+    },
   };
 
   for (const columnId of columnsOrder) {
@@ -347,7 +358,7 @@ export async function loadBoard(
   return normalizedBoard;
 }
 
-async function resolveBoardContext(board: BoardDescriptor) {
+async function resolveBoardContext(board: FilesystemBoardDescriptor) {
   const { entry } = findWorkspaceForBoard(board.fsPath);
   const projectId = resolveWorkspaceProjectId(entry);
   const workspaceName = resolveWorkspaceName(entry, projectId);
@@ -402,7 +413,7 @@ function isPathInside(parent: string, child: string) {
 }
 
 async function collectBoardColumnsFromDescriptor(
-  board: BoardDescriptor
+  board: FilesystemBoardDescriptor
 ) {
   let entries: Dirent[];
   try {

@@ -10,7 +10,7 @@ export const DEFAULT_COLUMNS = ["todo", "doing", "done"] as const;
 
 export type BoardKind = "branch" | "isolated";
 
-export type BoardDescriptor = {
+export type FilesystemBoardDescriptor = {
   kind: BoardKind;
   name: string;
   branchName: string;
@@ -20,8 +20,8 @@ export type BoardDescriptor = {
 
 export type BranchWithBoards = {
   branchName: string;
-  branchBoard: BoardDescriptor;
-  isolatedBoards: BoardDescriptor[];
+  branchBoard: FilesystemBoardDescriptor;
+  isolatedBoards: FilesystemBoardDescriptor[];
 };
 
 export type BoardUrlParams =
@@ -42,7 +42,7 @@ export async function discoverBranchesAndBoards(
     const branchName = entry.name;
     const branchRoot = path.join(branchesRoot, branchName);
     const branchBoardPath = await ensureBranchBoardFolder(branchRoot);
-    const branchBoard: BoardDescriptor = {
+    const branchBoard: FilesystemBoardDescriptor = {
       kind: "branch",
       name: branchName,
       branchName,
@@ -76,7 +76,7 @@ export async function ensureBranchBoardFolder(
 export async function discoverIsolatedBoards(
   branchRoot: string,
   branchName: string
-): Promise<BoardDescriptor[]> {
+): Promise<FilesystemBoardDescriptor[]> {
   const isolatedRoot = path.join(branchRoot, ISOLATED_DIR);
   const entries = await readDirectory(isolatedRoot);
   if (!entries.length) {
@@ -100,7 +100,7 @@ export async function discoverIsolatedBoards(
 export function resolveBoardFromUrl(
   workspaceRoot: string,
   params: BoardUrlParams
-): BoardDescriptor {
+): FilesystemBoardDescriptor {
   const branchRoot = path.join(
     workspaceRoot,
     BRANCH_ROOT_DIR,
@@ -136,7 +136,7 @@ export async function createIsolatedBoard(
   workspaceRoot: string,
   branchName: string,
   boardName: string
-): Promise<BoardDescriptor> {
+): Promise<FilesystemBoardDescriptor> {
   if (!ISOLATED_BOARD_NAME_REGEX.test(boardName)) {
     throw new Error(`Invalid isolated board name '${boardName}'`);
   }
@@ -170,7 +170,7 @@ export async function createIsolatedBoard(
 }
 
 export function getColumnFsPath(
-  board: BoardDescriptor,
+  board: FilesystemBoardDescriptor,
   columnId: string
 ): string {
   return path.join(board.fsPath, columnId);
@@ -219,5 +219,5 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-// TODO: Replace loadBoardForBranch with a generic loadBoard(BoardDescriptor).
-// TODO: Drive card creation from a BoardDescriptor and a column identifier.
+// TODO: Replace loadBoardForBranch with a generic loadBoard(FilesystemBoardDescriptor).
+// TODO: Drive card creation from a FilesystemBoardDescriptor and a column identifier.

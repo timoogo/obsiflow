@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type {
-  BoardDescriptor,
+  FilesystemBoardDescriptor,
   BranchWithBoards,
 } from "@/lib/server/board/board-filesystem";
 import { Button } from "@/components/ui/button";
@@ -21,18 +21,18 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "./ui/badge";
 
 type BoardSelectorProps = {
-  currentBoard: BoardDescriptor;
+  currentBoard: FilesystemBoardDescriptor;
   branches: BranchWithBoards[];
-  onNavigate: (target: BoardDescriptor) => void;
+  onNavigate: (target: FilesystemBoardDescriptor) => void;
 };
 
 type BoardCategory = "current" | "others";
 
-function getBoardIdentifier(board: BoardDescriptor): string {
+function getBoardIdentifier(board: FilesystemBoardDescriptor): string {
   return `${board.branchName}::${board.slug}`;
 }
 
-function formatBoardLabel(board: BoardDescriptor): string {
+function formatBoardLabel(board: FilesystemBoardDescriptor): string {
   if (board.kind === "branch") {
     return board.branchName;
   }
@@ -42,7 +42,7 @@ function formatBoardLabel(board: BoardDescriptor): string {
 function findBoardByIdentifier(
   branches: BranchWithBoards[],
   identifier: string,
-): BoardDescriptor | null {
+): FilesystemBoardDescriptor | null {
   for (const entry of branches) {
     const list = [entry.branchBoard, ...entry.isolatedBoards];
     for (const board of list) {
@@ -69,7 +69,9 @@ export function BoardSelector({
   );
 
   /* --- Helpers de dédoublonnage --- */
-  function dedupeBoards(boards: BoardDescriptor[]): BoardDescriptor[] {
+  function dedupeBoards(
+    boards: FilesystemBoardDescriptor[],
+  ): FilesystemBoardDescriptor[] {
     const seen = new Set<string>();
     return boards.filter((board) => {
       const key = getBoardIdentifier(board);
