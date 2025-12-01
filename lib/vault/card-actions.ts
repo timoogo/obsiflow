@@ -204,6 +204,12 @@ export async function deleteCardFile(
  * @param title - Optional initial title for the card.
  * @param content - Optional initial content for the card.
  */
+export type CreatedCardInfo = {
+  cardId: string;
+  path: string;
+  columnId: string;
+};
+
 export async function createCard(
   projectId: string,
   columnId: string,
@@ -211,15 +217,19 @@ export async function createCard(
   title?: string,
   content?: string,
   metadata?: Record<string, unknown>,
-): Promise<void> {
+  options?: { columnAbsolutePath?: string },
+): Promise<CreatedCardInfo> {
   const projectAbsPath = getProjectAbsPath(projectId);
 
   // Resolve column directory path
-  const isCoreColumn = ["todo", "doing", "done"].includes(columnId);
-  const columnDirRelative = isCoreColumn
-    ? columnId
-    : path.join("_extras", columnId);
-  const columnAbsPath = path.join(projectAbsPath, columnDirRelative);
+  let columnAbsPath = options?.columnAbsolutePath;
+  if (!columnAbsPath) {
+    const isCoreColumn = ["todo", "doing", "done"].includes(columnId);
+    const columnDirRelative = isCoreColumn
+      ? columnId
+      : path.join("_extras", columnId);
+    columnAbsPath = path.join(projectAbsPath, columnDirRelative);
+  }
 
   // Ensure column directory exists
   await fs.mkdir(columnAbsPath, { recursive: true });
@@ -250,6 +260,14 @@ export async function createCard(
   // Write the new card file
   const fileContent = matter.stringify(finalContent, initialData);
   await fs.writeFile(newCardAbsPath, fileContent);
+
+  const relativePath = path.relative(projectAbsPath, newCardAbsPath);
+
+  return {
+    cardId: initialData._sys.id,
+    path: relativePath,
+    columnId,
+  };
 }
 
 /**

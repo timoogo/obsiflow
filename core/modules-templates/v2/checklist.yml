@@ -1,0 +1,8 @@
+id: core.checklist
+label: Checklist
+description: "Liste d'items cochables."
+fields:
+  - name: items
+    type: list
+    label: Items
+    required: false

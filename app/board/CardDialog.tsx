@@ -14,6 +14,7 @@ import { ModulesPanel } from "./CardDialog.ModulesPanel";
 import { useCardKeyboardNavigation } from "./useCardKeyboardNavigation";
 import { useCardModules } from "./useCardModules";
 import { useCardSaving } from "./useCardSaving";
+import { SaveTemplateDialog } from "./SaveTemplateDialog";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 
 export type CardDialogProps = {
@@ -44,6 +45,8 @@ export function CardDialog({
   );
   const [showMetadata, setShowMetadata] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [isSaveTemplateDialogOpen, setIsSaveTemplateDialogOpen] = useState(false);
+  const [isTemplateSubmitting, setIsTemplateSubmitting] = useState(false);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const setCommandCardContext = useCommandCenterStore(
@@ -208,6 +211,23 @@ export function CardDialog({
     }
   }, [onOpenChange, saveCard]);
 
+  const openSaveTemplateDialog = useCallback(() => {
+    if (!card) return;
+    setIsSaveTemplateDialogOpen(true);
+  }, [card]);
+
+  const handleTemplateDialogConfirm = useCallback(
+    async ({ label, description }: { label: string; description?: string }) => {
+      setIsTemplateSubmitting(true);
+      const success = await handleSaveTemplate({ label, description });
+      setIsTemplateSubmitting(false);
+      if (success) {
+        setIsSaveTemplateDialogOpen(false);
+      }
+    },
+    [handleSaveTemplate]
+  );
+
   useEffect(() => {
     // Si le dialog n'est pas ouvert ou qu'on n'a pas le contexte complet,
     // on reset les handlers et on repasse en contexte board si possible.
@@ -256,7 +276,9 @@ export function CardDialog({
         console.warn("[CardDialog] toggleMetadata non implémenté");
       },
 
-      saveTemplate: handleSaveTemplate,
+      saveTemplate: () => {
+        openSaveTemplateDialog();
+      },
     };
 
     // On enregistre les handlers pour le Command Center
@@ -276,7 +298,7 @@ export function CardDialog({
     addFileContextModule,
     addMeetingNotesModule,
     addTextareaModule,
-    handleSaveTemplate,
+    openSaveTemplateDialog,
     interactionMode,
     open,
     projectId,
@@ -288,9 +310,10 @@ export function CardDialog({
   ]);
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 bg-black/50" />
+    <>
+      <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 bg-black/50" />
         <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-50 h-[90vh] w-full max-w-5xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border bg-background shadow-xl">
           <div className="flex h-full flex-col">
             <header className="border-b px-6 py-4">
@@ -414,6 +437,7 @@ export function CardDialog({
                   onAddTextarea={addTextareaModule}
                   onAddFileContext={addFileContextModule}
                   metadataPreview={metadataPreview}
+                  onSaveTemplate={card ? openSaveTemplateDialog : undefined}
                 />
               </div>
             </div>
@@ -439,7 +463,15 @@ export function CardDialog({
             </footer>
           </div>
         </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+      <SaveTemplateDialog
+        open={isSaveTemplateDialogOpen}
+        onOpenChange={setIsSaveTemplateDialogOpen}
+        defaultLabel={title?.trim() || card?.id || "Nouveau template"}
+        onConfirm={handleTemplateDialogConfirm}
+        isSubmitting={isTemplateSubmitting}
+      />
+    </>
   );
 }

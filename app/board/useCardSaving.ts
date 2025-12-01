@@ -5,7 +5,6 @@ import {
   serializeModulesForYaml,
 } from "./card-modules.logic";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
-import { descriptorToIdentifier } from "@/lib/obsiflow/board.identity";
 
 type UseCardSavingParams = {
   card: Card | null;
@@ -85,38 +84,48 @@ export function useCardSaving({
     }
   }, [card, descriptor, finalMarkdown, modules, onSaved, title]);
 
-  const handleSaveTemplate = useCallback(async () => {
-    if (!card || !descriptor) return;
-    try {
-      const boardIdentifier = descriptorToIdentifier(descriptor);
-      const response = await fetch("/api/card-templates", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          templateName: title?.trim() || card.id,
-          projectId: descriptor.projectId,
-          boardId: boardIdentifier,
-          cardId: card.id,
-          modules: serializeModulesForYaml(modules),
-          content: finalMarkdown,
-        }),
-      });
+  const handleSaveTemplate = useCallback(
+    async ({ label, description }: { label: string; description?: string }) => {
+      if (!card || !descriptor) return false;
+      setIsSaving(true);
+      setError(null);
+      try {
+        const response = await fetch("/api/card-templates", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            label,
+            description,
+            projectId: descriptor.projectId,
+            branch: descriptor.branchName,
+            mode: descriptor.mode,
+            slug: descriptor.slug,
+            modules: serializeModulesForTemplate(modules),
+            variables: [],
+            layout: buildTemplateLayout(modules),
+            type: card.yaml?.type,
+          }),
+        });
 
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(payload?.error ?? "Impossible d’enregistrer le template");
+        if (!response.ok) {
+          const payload = await response.json().catch(() => ({}));
+          throw new Error(payload?.error ?? "Impossible d’enregistrer le template");
+        }
+
+        return true;
+      } catch (templateError) {
+        const message =
+          templateError instanceof Error
+            ? templateError.message
+            : "Erreur lors de l’enregistrement du template";
+        setError(message);
+        return false;
+      } finally {
+        setIsSaving(false);
       }
-
-      console.log("[CardDialog] Template enregistré", { cardId: card.id });
-    } catch (templateError) {
-      const message =
-        templateError instanceof Error
-          ? templateError.message
-          : "Erreur lors de l’enregistrement du template";
-      setError(message);
-      throw templateError;
-    }
-  }, [card, descriptor, finalMarkdown, modules, title]);
+    },
+    [card, descriptor, modules]
+  );
 
   return {
     disabled,
@@ -128,4 +137,22 @@ export function useCardSaving({
     handleSaveTemplate,
     setError,
   };
+}
+function serializeModulesForTemplate(modules: Module[]) {
+  const serialized = serializeModulesForYaml(modules);
+  return serialized.map((module) => ({
+    id: module.id,
+    moduleType: module.kind,
+    bindings: {},
+  }));
+}
+
+function buildTemplateLayout(modules: Module[]) {
+  if (modules.length === 0) {
+    return "## default";
+  }
+  const placeholders = modules
+    .map((module) => `@module(${module.id})`)
+    .join("\n\n");
+  return `## default\n\n${placeholders}`.trim();
 }

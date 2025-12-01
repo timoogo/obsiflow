@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { descriptorFromPayload } from "@/lib/obsiflow/board.identity";
 import { createCardInColumn } from "@/lib/obsiflow/board.service";
 
+type TemplateCreatePayload = {
+  templateId: string;
+  variables?: Record<string, unknown>;
+};
+
 export async function POST(request: Request) {
   try {
     const {
@@ -14,12 +19,14 @@ export async function POST(request: Request) {
       title,
       content,
       metadata,
+      templateId,
+      variables,
     } = await request.json();
-    if (!projectId || !branch || !columnId || !type) {
+    if (!projectId || !branch || !columnId) {
       return NextResponse.json(
         {
           success: false,
-          error: "Missing projectId, branch, columnId, or type",
+          error: "Missing projectId, branch or columnId",
         },
         { status: 400 }
       );
@@ -30,14 +37,38 @@ export async function POST(request: Request) {
       mode,
       slug,
     });
-    await createCardInColumn(descriptor, {
-      columnId,
-      type,
-      title,
-      content,
-      metadata,
+    let created;
+    if (templateId) {
+      created = await createCardInColumn(descriptor, {
+        columnId,
+        templateId,
+        variables,
+        metadata,
+      });
+    } else {
+      if (!type) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "type is required when no template is provided",
+          },
+          { status: 400 }
+        );
+      }
+      created = await createCardInColumn(descriptor, {
+        columnId,
+        type,
+        title,
+        content,
+        metadata,
+      });
+    }
+    return NextResponse.json({
+      success: true,
+      cardId: created.cardId,
+      columnId: created.columnId,
+      path: created.path,
     });
-    return NextResponse.json({ success: true });
   } catch (e: any) {
     console.error("Failed to create card:", e);
     return NextResponse.json(

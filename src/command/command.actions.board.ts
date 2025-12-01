@@ -34,36 +34,13 @@ function selectDefaultColumnId(board: BoardWithContext): string | null {
   );
 }
 
-async function requestCardCreation(params: {
-  descriptor: BoardDescriptor;
-  columnId: string;
-  type?: string;
-  title?: string;
-  content?: string;
-}) {
-  const response = await fetch("/api/cards/create", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      projectId: params.descriptor.projectId,
-      branch: params.descriptor.branchName,
-      mode: params.descriptor.mode,
-      slug: params.descriptor.slug,
-      columnId: params.columnId,
-      type: params.type ?? "task",
-      title: params.title ?? "",
-      content: params.content ?? "",
-    }),
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(payload?.error ?? "Failed to create card");
-  }
-}
-
-function dispatchBoardReload() {
+function dispatchCreateCardDialog(columnId?: string | null) {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent("obsiflow:board-reload-request"));
+  window.dispatchEvent(
+    new CustomEvent("obsiflow:create-card-request", {
+      detail: { columnId },
+    })
+  );
 }
 
 type SearchableCard = {
@@ -104,11 +81,7 @@ const boardActions: CommandAction[] = [
           console.warn("[CommandCenter] Aucun columnId disponible");
           return;
         }
-        await requestCardCreation({
-          descriptor: board.descriptor ?? descriptor,
-          columnId,
-        });
-        dispatchBoardReload();
+        dispatchCreateCardDialog(columnId);
       } catch (error) {
         console.error("[CommandCenter] create_card failed", error);
       }

@@ -213,15 +213,70 @@ export function normalizeChecklistItems(
     .filter((item): item is ChecklistItem => item !== null);
 }
 
+function resolveRawConfig(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object") {
+    return {};
+  }
+  const config = (raw as { config?: unknown }).config;
+  if (config && typeof config === "object") {
+    return config as Record<string, unknown>;
+  }
+  const props = (raw as { props?: unknown }).props;
+  if (props && typeof props === "object") {
+    return props as Record<string, unknown>;
+  }
+  return {};
+}
+
+function normalizeModuleConfig(
+  kind: ModuleKind,
+  rawConfig: Record<string, unknown>,
+):
+  | ChecklistModule["config"]
+  | TextareaModule["config"]
+  | FileContextModule["config"]
+  | NotesGroupModule["config"] {
+  if (kind === "checklist") {
+    return {
+      items: normalizeChecklistItems((rawConfig as { items?: unknown }).items, []),
+    } satisfies ChecklistModule["config"];
+  }
+  if (kind === "textarea") {
+    const content =
+      typeof (rawConfig as { content?: unknown }).content === "string"
+        ? ((rawConfig as { content: string }).content)
+        : "";
+    return {
+      content,
+    } satisfies TextareaModule["config"];
+  }
+  if (kind === "fileContext") {
+    const filesRaw = (rawConfig as { files?: unknown }).files;
+    const files = Array.isArray(filesRaw)
+      ? (filesRaw as unknown[]).filter(
+          (value): value is string => typeof value === "string" && value.trim().length > 0,
+        )
+      : [];
+    return {
+      files,
+    } satisfies FileContextModule["config"];
+  }
+  return {} satisfies NotesGroupModule["config"];
+}
+
 export function normalizeModuleFromYaml(raw: unknown): Module {
   const fallbackKind: ModuleKind = "textarea";
   if (!raw || typeof raw !== "object") {
     return createTextareaModule();
   }
 
-  const kind = isModuleKind((raw as { kind?: unknown }).kind)
-    ? ((raw as { kind: ModuleKind }).kind)
-    : fallbackKind;
+  const rawKind = (raw as { kind?: unknown }).kind;
+  const rawModuleType = (raw as { moduleType?: unknown }).moduleType;
+  const kind = isModuleKind(rawKind)
+    ? (rawKind as ModuleKind)
+    : isModuleKind(rawModuleType)
+      ? (rawModuleType as ModuleKind)
+      : fallbackKind;
   const id =
     typeof (raw as { id?: unknown }).id === "string" && (raw as { id: string }).id.trim()
       ? (raw as { id: string }).id
@@ -230,41 +285,36 @@ export function normalizeModuleFromYaml(raw: unknown): Module {
   const baseChildren = Array.isArray((raw as { children?: unknown }).children)
     ? ((raw as { children: unknown[] }).children)
     : [];
+  const rawConfig = resolveRawConfig(raw);
 
   if (kind === "checklist") {
-    const items = normalizeChecklistItems((raw as { config?: { items?: unknown } }).config?.items, []);
+    const config = normalizeModuleConfig(kind, rawConfig);
     return {
       id,
       kind,
       section,
-      config: { items },
+      config,
       draft: "",
       children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
     };
   }
   if (kind === "textarea") {
-    const content =
-      typeof (raw as { config?: { content?: unknown } }).config?.content === "string"
-        ? (raw as { config: { content: string } }).config.content
-        : "";
+    const config = normalizeModuleConfig(kind, rawConfig);
     return {
       id,
       kind,
       section,
-      config: { content },
+      config,
       children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
     };
   }
   if (kind === "fileContext") {
-    const filesRaw = (raw as { config?: { files?: unknown } }).config?.files;
-    const files = Array.isArray(filesRaw)
-      ? (filesRaw as unknown[]).filter((value): value is string => typeof value === "string" && value.trim().length > 0)
-      : [];
+    const config = normalizeModuleConfig(kind, rawConfig);
     return {
       id,
       kind,
       section,
-      config: { files },
+      config,
       draft: "",
       children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
     };
@@ -273,7 +323,7 @@ export function normalizeModuleFromYaml(raw: unknown): Module {
     id,
     kind: "notesGroup",
     section,
-    config: {},
+    config: normalizeModuleConfig(kind, rawConfig),
     children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
   };
 }

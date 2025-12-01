@@ -1,0 +1,17 @@
+id: core.card-header
+label: "Card header"
+description: "En-tête simple pour une card"
+schema:
+  props:
+    title:
+      type: text
+      required: true
+    importance:
+      type: select
+      default: medium
+    subtitle:
+      type: text
+      required: false
+ui:
+  icon: "header"
+  group: "Card"

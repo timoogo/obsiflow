@@ -7,6 +7,7 @@ import { descriptorToIdentifier, descriptorToQuery } from "@/lib/obsiflow/board.
 import BoardHeader from "./BoardHeader";
 import BoardColumns from "./BoardColumns";
 import { CardDialog } from "@/app/board/CardDialog";
+import { CreateCardFromTemplateDialog, type TemplateCreationResult } from "./CreateCardFromTemplateDialog";
 
 type RawCard = BoardWithContext["cards"][string];
 export type CardView = RawCard & {
@@ -62,6 +63,10 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const [isMutating, setIsMutating] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
   const autoOpenCardIdRef = useRef<string | null>(null);
+  const [createDialogState, setCreateDialogState] = useState<{
+    open: boolean;
+    columnId: string | null;
+  }>({ open: false, columnId: null });
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -325,35 +330,106 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     [mutateBoard]
   );
 
+  const openCreateDialog = useCallback((columnId?: string | null) => {
+    setCreateDialogState({ open: true, columnId: columnId ?? null });
+  }, []);
+
   const handleCreateCardInColumn = useCallback(
-    async (columnId: string) => {
-      try {
-        await mutateBoard("/api/cards/create", {
-          columnId,
-          type: "task",
-        });
-      } catch {
-        // errors handled in mutateBoard
-      }
+    (columnId: string) => {
+      openCreateDialog(columnId);
     },
-    [mutateBoard]
+    [openCreateDialog]
+  );
+
+  const handleTemplateCreate = useCallback(
+    async ({
+      columnId,
+      templateId,
+      variables,
+    }: {
+      columnId: string;
+      templateId: string;
+      variables: Record<string, unknown>;
+    }): Promise<TemplateCreationResult> => {
+      if (!descriptor) {
+        throw new Error("Board descriptor manquant");
+      }
+      const response = await fetch("/api/cards/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: descriptor.projectId,
+          branch: descriptor.branchName,
+          mode: descriptor.mode,
+          slug: descriptor.slug,
+          columnId,
+          templateId,
+          variables: variables ?? {},
+        }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (
+        !response.ok ||
+        payload?.success === false ||
+        !payload?.cardId ||
+        !payload?.columnId ||
+        !payload?.path
+      ) {
+        throw new Error(
+          payload?.error ?? "Impossible de créer la card depuis le template."
+        );
+      }
+      await reloadBoard();
+      return {
+        cardId: payload.cardId as string,
+        columnId: payload.columnId as string,
+        path: payload.path as string,
+      };
+    },
+    [descriptor, reloadBoard]
+  );
+
+  const handleTemplateCardCreated = useCallback(
+    (result: TemplateCreationResult) => {
+      if (typeof window === "undefined" || !descriptor) return;
+      const boardId = descriptorToIdentifier(descriptor);
+      window.dispatchEvent(
+        new CustomEvent("obsiflow:command-card-request", {
+          detail: {
+            projectId: descriptor.projectId,
+            boardId,
+            cardId: result.cardId,
+          },
+        })
+      );
+    },
+    [descriptor]
   );
 
   useEffect(() => {
-    if (typeof window === "undefined" || !descriptor) return;
+    if (typeof window === "undefined") return;
     const handleReloadRequest = () => {
       void reloadBoard().catch((error) =>
         console.error("[BoardShell] reload request failed", error)
       );
     };
+    const handleCreateRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ columnId?: string | null }>).detail;
+      openCreateDialog(detail?.columnId ?? null);
+    };
     window.addEventListener("obsiflow:board-reload-request", handleReloadRequest);
+    window.addEventListener("obsiflow:create-card-request", handleCreateRequest);
     return () => {
       window.removeEventListener(
         "obsiflow:board-reload-request",
         handleReloadRequest
       );
+      window.removeEventListener(
+        "obsiflow:create-card-request",
+        handleCreateRequest
+      );
     };
-  }, [descriptor, reloadBoard]);
+  }, [descriptor, openCreateDialog, reloadBoard]);
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -390,6 +466,19 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
             ? () => openCardPathInObsidian(selectedCard.path)
             : undefined
         }
+      />
+      <CreateCardFromTemplateDialog
+        open={createDialogState.open}
+        onOpenChange={(nextOpen) => {
+          setCreateDialogState((current) => ({
+            open: nextOpen,
+            columnId: nextOpen ? current.columnId : null,
+          }));
+        }}
+        descriptor={descriptor ?? null}
+        columnId={createDialogState.columnId}
+        onCreate={handleTemplateCreate}
+        onCardCreated={handleTemplateCardCreated}
       />
     </div>
   );

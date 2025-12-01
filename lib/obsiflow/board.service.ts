@@ -1,3 +1,4 @@
+import path from "path";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 import type { BoardWithContext } from "@/lib/server/board/types";
 import {
@@ -7,6 +8,7 @@ import {
 import {
   resolveBoardFromUrl,
   type FilesystemBoardDescriptor,
+  DEFAULT_COLUMNS,
 } from "@/lib/server/board/board-filesystem";
 import {
   createCard,
@@ -14,6 +16,12 @@ import {
   moveCardFile,
   updateCard as updateCardFile,
 } from "@/lib/vault/card-actions";
+import {
+  renderCardTemplateInstance,
+  saveCardTemplate,
+  type TemplateModuleInstance,
+  type TemplateVariableDefinition,
+} from "@/core/template-renderer";
 
 type ExtendedProjectSettings = Awaited<
   ReturnType<typeof getProjectSettings>
@@ -69,19 +77,81 @@ export function getDefaultColumnId(board: BoardWithContext): string | null {
   return firstColumnId ?? null;
 }
 
-type CreateCardParams = {
+type BaseCreateCardParams = {
   columnId: string;
-  type: string;
-  title?: string;
-  content?: string;
   metadata?: Record<string, unknown>;
 };
 
+type TemplateCreateCardParams = BaseCreateCardParams & {
+  templateId: string;
+  variables?: Record<string, unknown>;
+};
+
+type ManualCreateCardParams = BaseCreateCardParams & {
+  type: string;
+  title?: string;
+  content?: string;
+};
+
+type CreateCardParams = TemplateCreateCardParams | ManualCreateCardParams;
+
+export type CreatedCardResult = {
+  cardId: string;
+  columnId: string;
+  path: string;
+};
+
+function isTemplateCreateParams(
+  params: CreateCardParams
+): params is TemplateCreateCardParams {
+  return typeof (params as TemplateCreateCardParams).templateId === "string";
+}
+
 export async function createCardInColumn(
   descriptor: BoardDescriptor,
-  { columnId, type, title, content, metadata }: CreateCardParams
-): Promise<void> {
-  await createCard(descriptor.projectId, columnId, type, title, content, metadata);
+  params: CreateCardParams
+): Promise<CreatedCardResult> {
+  const filesystemDescriptor = await resolveFilesystemDescriptor(descriptor);
+  const columnAbsolutePath = resolveColumnAbsolutePath(
+    filesystemDescriptor,
+    params.columnId
+  );
+  if (isTemplateCreateParams(params)) {
+    const rendered = await renderCardTemplateInstance(
+      descriptor,
+      params.templateId,
+      params.variables ?? {}
+    );
+    const created = await createCard(
+      descriptor.projectId,
+      params.columnId,
+      rendered.type,
+      rendered.title,
+      rendered.content,
+      {
+        ...rendered.metadata,
+        ...(params.metadata ?? {}),
+      },
+      { columnAbsolutePath }
+    );
+    return created;
+  }
+
+  const title =
+    typeof params.title === "string" && params.title.trim().length > 0
+      ? params.title
+      : params.type;
+  const content = params.content ?? "";
+  const created = await createCard(
+    descriptor.projectId,
+    params.columnId,
+    params.type,
+    title,
+    content,
+    params.metadata,
+    { columnAbsolutePath }
+  );
+  return created;
 }
 
 type MoveCardParams = {
@@ -125,4 +195,50 @@ export async function updateCardContent(
     content,
     metadata
   );
+}
+
+type SaveTemplateParams = {
+  name: string;
+  layout: string;
+  modules?: TemplateModuleInstance[];
+  variables?: TemplateVariableDefinition[];
+  description?: string;
+  type?: string;
+};
+
+export async function saveTemplateFromCard(
+  descriptor: BoardDescriptor,
+  params: SaveTemplateParams
+): Promise<string> {
+  return saveCardTemplate(descriptor, {
+    id: slugifyTemplateId(params.name),
+    label: params.name,
+    description: params.description,
+    type: params.type ?? "card.default",
+    variables: params.variables ?? [],
+    modules: params.modules ?? [],
+    layout: params.layout,
+  });
+}
+
+function resolveColumnAbsolutePath(
+  filesystemDescriptor: FilesystemBoardDescriptor,
+  columnId: string
+) {
+  const isCoreColumn = (DEFAULT_COLUMNS as readonly string[]).includes(
+    columnId as (typeof DEFAULT_COLUMNS)[number]
+  );
+  if (isCoreColumn) {
+    return path.join(filesystemDescriptor.fsPath, columnId);
+  }
+  return path.join(filesystemDescriptor.fsPath, "_extras", columnId);
+}
+
+function slugifyTemplateId(name: string) {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64) || `template-${Date.now().toString(36)}`;
 }

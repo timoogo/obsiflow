@@ -1,0 +1,8 @@
+id: core.textarea
+label: Textarea
+description: "Zone de texte simple."
+fields:
+  - name: text
+    type: markdown
+    label: Contenu
+    required: false

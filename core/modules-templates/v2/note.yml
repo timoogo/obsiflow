@@ -1,0 +1,12 @@
+id: core.note
+label: Note
+description: "Bloc note simple."
+fields:
+  - name: title
+    type: text
+    label: Titre
+    required: false
+  - name: text
+    type: markdown
+    label: Texte
+    required: false

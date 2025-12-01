@@ -1,0 +1,11 @@
+id: core.notes
+label: "Bloc de notes"
+description: "Bloc texte libre"
+schema:
+  props:
+    text:
+      type: text
+      required: false
+ui:
+  icon: "notes"
+  group: "Content"

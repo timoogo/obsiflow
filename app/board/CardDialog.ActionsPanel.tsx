@@ -12,6 +12,7 @@ type ActionsPanelProps = {
   onAddTextarea: () => void;
   onAddFileContext: () => void;
   onToggleMetadata: () => void;
+  onSaveTemplate?: () => void;
 };
 
 export function ActionsPanel({
@@ -25,6 +26,7 @@ export function ActionsPanel({
   onAddTextarea,
   onAddFileContext,
   onToggleMetadata,
+  onSaveTemplate,
 }: ActionsPanelProps) {
   return (
     <aside className="lg:w-72 lg:shrink-0">
@@ -91,6 +93,16 @@ export function ActionsPanel({
           >
             {showMetadata ? "Masquer YAML / _sys" : "Afficher YAML / _sys"}
           </button>
+          {onSaveTemplate && (
+            <button
+              type="button"
+              className="rounded border bg-background px-3 py-2 text-sm font-medium transition hover:bg-muted"
+              disabled={disabled}
+              onClick={onSaveTemplate}
+            >
+              Enregistrer comme template
+            </button>
+          )}
         </div>
       </div>
 
