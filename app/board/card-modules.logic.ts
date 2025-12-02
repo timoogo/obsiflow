@@ -8,6 +8,7 @@ export type ChecklistItem = {
   id: string;
   label: string;
   checked: boolean;
+  children?: ChecklistItem[];
 };
 
 export type ChecklistModule = {
@@ -157,9 +158,26 @@ export function parseFileListFromMarkdown(content: string): string[] {
     .filter(Boolean);
 }
 
-export function renderChecklistMarkdown(items: ChecklistItem[]): string {
+export function renderChecklistMarkdown(
+  items: ChecklistItem[],
+  indent = 0,
+): string {
   if (!items.length) return "";
-  return items.map((item) => `- [${item.checked ? "x" : " "}] ${item.label}`).join("\n");
+
+  const lines: string[] = [];
+  const prefix = " ".repeat(indent);
+
+  for (const item of items) {
+    lines.push(`${prefix}- [${item.checked ? "x" : " "}] ${item.label}`);
+    if (item.children?.length) {
+      const childContent = renderChecklistMarkdown(item.children, indent + 2);
+      if (childContent) {
+        lines.push(childContent);
+      }
+    }
+  }
+
+  return lines.join("\n");
 }
 
 export function renderTextareaMarkdown(content: string): string {
@@ -192,22 +210,33 @@ export function normalizeChecklistItems(
   fallback: ChecklistItem[] = [],
 ): ChecklistItem[] {
   if (!Array.isArray(raw)) return fallback;
+
   return raw
     .map((item) => {
       if (!item || typeof item !== "object") return null;
-      const label =
-        typeof (item as { label?: unknown }).label === "string"
-          ? (item as { label: string }).label.trim()
-          : "";
+
+      const rawLabel = (item as { label?: unknown }).label;
+      const label = typeof rawLabel === "string" ? rawLabel.trim() : "";
       if (!label) return null;
+
+      const rawId = (item as { id?: unknown }).id;
       const id =
-        typeof (item as { id?: unknown }).id === "string" && (item as { id: string }).id.trim()
-          ? (item as { id: string }).id
+        typeof rawId === "string" && rawId.trim().length > 0
+          ? rawId
           : generateId();
+
+      const checked = Boolean((item as { checked?: unknown }).checked);
+
+      const rawChildren = (item as { children?: unknown }).children;
+      const children = Array.isArray(rawChildren)
+        ? normalizeChecklistItems(rawChildren, [])
+        : [];
+
       return {
         id,
         label,
-        checked: Boolean((item as { checked?: unknown }).checked),
+        checked,
+        ...(children.length ? { children } : {}),
       };
     })
     .filter((item): item is ChecklistItem => item !== null);
@@ -244,7 +273,7 @@ function normalizeModuleConfig(
   if (kind === "textarea") {
     const content =
       typeof (rawConfig as { content?: unknown }).content === "string"
-        ? ((rawConfig as { content: string }).content)
+        ? (rawConfig as { content: string }).content
         : "";
     return {
       content,
@@ -283,7 +312,7 @@ export function normalizeModuleFromYaml(raw: unknown): Module {
       : generateId();
   const section = normalizeSection((raw as { section?: unknown }).section, kind);
   const baseChildren = Array.isArray((raw as { children?: unknown }).children)
-    ? ((raw as { children: unknown[] }).children)
+    ? (raw as { children: unknown[] }).children
     : [];
   const rawConfig = resolveRawConfig(raw);
 
@@ -397,7 +426,7 @@ export function parseModulesFromCard(card: Card | null): Module[] {
   const sections = splitMarkdownSections(markdown);
   const sectionQueues = buildSectionQueues(sections);
   const rawModules = Array.isArray((card.yaml as { modules?: unknown })?.modules)
-    ? ((card.yaml as { modules: unknown[] }).modules)
+    ? (card.yaml as { modules: unknown[] }).modules
     : [];
 
   if (rawModules.length === 0) {
@@ -409,6 +438,19 @@ export function parseModulesFromCard(card: Card | null): Module[] {
 }
 
 export function serializeModulesForYaml(modules: Module[]): SerializedModule[] {
+  const serializeChecklistItems = (items: ChecklistItem[]): unknown[] =>
+    items.map((item) => {
+      const result: Record<string, unknown> = {
+        id: item.id,
+        label: item.label,
+        checked: item.checked,
+      };
+      if (item.children?.length) {
+        result.children = serializeChecklistItems(item.children);
+      }
+      return result;
+    });
+
   return modules.map((module) => {
     const base: SerializedModule = {
       id: module.id,
@@ -418,11 +460,7 @@ export function serializeModulesForYaml(modules: Module[]): SerializedModule[] {
 
     if (module.kind === "checklist") {
       base.config = {
-        items: module.config.items.map((item) => ({
-          id: item.id,
-          label: item.label,
-          checked: item.checked,
-        })),
+        items: serializeChecklistItems(module.config.items),
       };
     } else if (module.kind === "textarea") {
       base.config = {

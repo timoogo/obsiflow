@@ -82,6 +82,9 @@ export function useCardKeyboardNavigation({
 
   const handleModuleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>, moduleId: string) => {
+      if (event.target !== event.currentTarget) {
+        return;
+      }
       if (interactionMode !== "modules-list") return;
       const flat = flattenModules(modules);
       const currentIndex = flat.findIndex((mod) => mod.id === moduleId);
