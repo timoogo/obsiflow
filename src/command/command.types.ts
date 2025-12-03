@@ -50,6 +50,9 @@ type CardActionHandlers = {
   addMeetingNotes: () => void;
   addTextarea: () => void;
   addFileContext: () => void;
+  addChecklistTask: () => void;
+  addChecklistSubTask: () => void;
+  removeChecklistTask: () => void;
   toggleMetadata: () => void;
   saveTemplate: () => Promise<void> | void;
 

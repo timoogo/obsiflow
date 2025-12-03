@@ -6,6 +6,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Card,
+  ChecklistModule,
   parseModulesFromCard,
   sanitizeModules,
 } from "./card-modules.logic";
@@ -16,6 +17,7 @@ import { useCardModules } from "./useCardModules";
 import { useCardSaving } from "./useCardSaving";
 import { SaveTemplateDialog } from "./SaveTemplateDialog";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
+import { findChecklistNeighborIds } from "./checklist.tree";
 
 export type CardDialogProps = {
   open: boolean;
@@ -47,6 +49,15 @@ export function CardDialog({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [isSaveTemplateDialogOpen, setIsSaveTemplateDialogOpen] = useState(false);
   const [isTemplateSubmitting, setIsTemplateSubmitting] = useState(false);
+  const [activeChecklistItem, setActiveChecklistItem] = useState<{
+    moduleId: string;
+    itemId: string;
+  } | null>(null);
+  const [checklistFocusRequest, setChecklistFocusRequest] = useState<{
+    moduleId: string;
+    itemId: string;
+    nonce: number;
+  } | null>(null);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const setCommandCardContext = useCommandCenterStore(
@@ -84,6 +95,10 @@ export function CardDialog({
     handleModuleDrop: baseHandleModuleDrop,
     handleModuleDragEnd,
   } = useCardModules();
+
+  const requestChecklistItemFocus = useCallback((moduleId: string, itemId: string) => {
+    setChecklistFocusRequest({ moduleId, itemId, nonce: Date.now() });
+  }, []);
 
   const {
     selectedModuleId,
@@ -178,6 +193,49 @@ export function CardDialog({
     onSaved,
   });
 
+  const handleChecklistCommandInsertAfter = useCallback(() => {
+    if (!activeChecklistItem || disabled) return;
+    const newId = handleChecklistInsertAfter(activeChecklistItem.moduleId, activeChecklistItem.itemId);
+    if (newId) {
+      requestChecklistItemFocus(activeChecklistItem.moduleId, newId);
+    }
+  }, [activeChecklistItem, disabled, handleChecklistInsertAfter, requestChecklistItemFocus]);
+
+  const handleChecklistCommandInsertChild = useCallback(() => {
+    if (!activeChecklistItem || disabled) return;
+    const newId = handleChecklistInsertChild(activeChecklistItem.moduleId, activeChecklistItem.itemId);
+    if (newId) {
+      requestChecklistItemFocus(activeChecklistItem.moduleId, newId);
+    }
+  }, [activeChecklistItem, disabled, handleChecklistInsertChild, requestChecklistItemFocus]);
+
+  const handleChecklistCommandRemove = useCallback(() => {
+    if (!activeChecklistItem || disabled) return;
+    const checklistModule = modules.find(
+      (entry): entry is ChecklistModule =>
+        entry.id === activeChecklistItem.moduleId && entry.kind === "checklist",
+    );
+    if (!checklistModule) return;
+    const { previous, next } = findChecklistNeighborIds(
+      checklistModule.config.items,
+      activeChecklistItem.itemId,
+    );
+    handleChecklistRemoveItem(checklistModule.id, activeChecklistItem.itemId);
+    const target = previous ?? next ?? null;
+    if (target) {
+      requestChecklistItemFocus(checklistModule.id, target);
+    } else {
+      setActiveChecklistItem(null);
+    }
+  }, [
+    activeChecklistItem,
+    disabled,
+    modules,
+    handleChecklistRemoveItem,
+    requestChecklistItemFocus,
+    setActiveChecklistItem,
+  ]);
+
   useEffect(() => {
     setTitle(typeof card?.yaml?.title === "string" ? card.yaml.title : "");
     setIsEditingTitle(false);
@@ -189,7 +247,20 @@ export function CardDialog({
     setInteractionMode("modules-list");
     setError(null);
     setShowMetadata(false);
+    setActiveChecklistItem(null);
+    setChecklistFocusRequest(null);
   }, [card, setError, setInteractionMode, setModules, setSelectedModuleId]);
+
+  useEffect(() => {
+    if (!activeChecklistItem) return;
+    const checklistModule = modules.find(
+      (entry): entry is ChecklistModule =>
+        entry.id === activeChecklistItem.moduleId && entry.kind === "checklist",
+    );
+    if (!checklistModule) {
+      setActiveChecklistItem(null);
+    }
+  }, [activeChecklistItem, modules]);
 
   const handleModuleDrop = useCallback(
     (targetId: string) => {
@@ -282,6 +353,9 @@ export function CardDialog({
       addMeetingNotes: addMeetingNotesModule,
       addTextarea: addTextareaModule,
       addFileContext: addFileContextModule,
+      addChecklistTask: handleChecklistCommandInsertAfter,
+      addChecklistSubTask: handleChecklistCommandInsertChild,
+      removeChecklistTask: handleChecklistCommandRemove,
 
       // Pareil : à brancher sur ta vraie logique d’affichage des métadatas
       toggleMetadata: () => {
@@ -312,6 +386,9 @@ export function CardDialog({
     addFileContextModule,
     addMeetingNotesModule,
     addTextareaModule,
+    handleChecklistCommandInsertAfter,
+    handleChecklistCommandInsertChild,
+    handleChecklistCommandRemove,
     openSaveTemplateDialog,
     interactionMode,
     open,
@@ -436,6 +513,12 @@ export function CardDialog({
                     onRemoveLink: handleFileContextRemoveLink,
                   }}
                   onModuleSectionChange={handleModuleSectionChange}
+                  onChecklistItemFocus={(moduleId, itemId) =>
+                    setActiveChecklistItem({ moduleId, itemId })
+                  }
+                  checklistFocusRequest={checklistFocusRequest}
+                  onChecklistFocusRequestHandled={() => setChecklistFocusRequest(null)}
+                  activeChecklistItem={activeChecklistItem}
                 />
 
                 <ActionsPanel

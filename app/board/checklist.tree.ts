@@ -11,6 +11,103 @@ type ChecklistRemovalResult = {
   changed: boolean;
 };
 
+function syncChecklistCompletion(items: ChecklistItem[]): ChecklistTreeUpdateResult {
+  let changed = false;
+  const next = items.map((item) => {
+    let nextItem = item;
+    if (item.children?.length) {
+      const childResult = syncChecklistCompletion(item.children);
+      if (childResult.changed) {
+        nextItem = {
+          ...nextItem,
+          children: childResult.items,
+        };
+        changed = true;
+      }
+      const derivedChecked =
+        childResult.items.length > 0 && childResult.items.every((child) => child.checked);
+      if (nextItem.checked !== derivedChecked) {
+        nextItem = nextItem === item ? { ...item } : nextItem;
+        nextItem.checked = derivedChecked;
+        changed = true;
+      }
+    }
+    return nextItem;
+  });
+  return { items: changed ? next : items, changed };
+}
+
+export function flattenChecklistItems(items: ChecklistItem[]): ChecklistItem[] {
+  const list: ChecklistItem[] = [];
+  const visit = (entries: ChecklistItem[]) => {
+    entries.forEach((entry) => {
+      list.push(entry);
+      if (entry.children?.length) {
+        visit(entry.children);
+      }
+    });
+  };
+  visit(items);
+  return list;
+}
+
+export function findChecklistNeighborIds(items: ChecklistItem[], targetId: string) {
+  const flat = flattenChecklistItems(items);
+  const index = flat.findIndex((item) => item.id === targetId);
+  if (index === -1) {
+    return { previous: null, next: null };
+  }
+  return {
+    previous: index > 0 ? flat[index - 1].id : null,
+    next: index < flat.length - 1 ? flat[index + 1].id : null,
+  };
+}
+
+function toggleChecklistItemInternal(
+  items: ChecklistItem[],
+  itemId: string,
+): { items: ChecklistItem[]; changed: boolean; handled: boolean } {
+  let changed = false;
+  let handled = false;
+  const next = items.map((item) => {
+    if (handled) {
+      return item;
+    }
+    if (item.id === itemId) {
+      handled = true;
+      changed = true;
+      if (item.children?.length) {
+        const allChildrenChecked = item.children.every((child) => child.checked);
+        const targetState = !allChildrenChecked;
+        const nextChildren = item.children.map((child) =>
+          child.checked === targetState ? child : { ...child, checked: targetState },
+        );
+        return {
+          ...item,
+          children: nextChildren,
+        };
+      }
+      return {
+        ...item,
+        checked: !item.checked,
+      };
+    }
+    if (item.children?.length) {
+      const childResult = toggleChecklistItemInternal(item.children, itemId);
+      if (childResult.changed) {
+        changed = true;
+        handled = childResult.handled;
+        return {
+          ...item,
+          children: childResult.items,
+        };
+      }
+    }
+    return item;
+  });
+  return { items: changed ? next : items, changed, handled };
+}
+
 function updateChecklistItem(
   items: ChecklistItem[],
   itemId: string,
@@ -42,10 +139,12 @@ export function toggleChecklistItem(
   items: ChecklistItem[],
   itemId: string,
 ): ChecklistTreeUpdateResult {
-  return updateChecklistItem(items, itemId, (item) => ({
-    ...item,
-    checked: !item.checked,
-  }));
+  const toggleResult = toggleChecklistItemInternal(items, itemId);
+  if (!toggleResult.changed) {
+    return { items, changed: false };
+  }
+  const syncResult = syncChecklistCompletion(toggleResult.items);
+  return { items: syncResult.items, changed: true };
 }
 
 export function updateChecklistItemLabel(
@@ -53,10 +152,15 @@ export function updateChecklistItemLabel(
   itemId: string,
   label: string,
 ): ChecklistTreeUpdateResult {
-  return updateChecklistItem(items, itemId, (item) => ({
+  const result = updateChecklistItem(items, itemId, (item) => ({
     ...item,
     label,
   }));
+  if (!result.changed) {
+    return { items, changed: false };
+  }
+  const syncResult = syncChecklistCompletion(result.items);
+  return { items: syncResult.items, changed: true };
 }
 
 export function removeChecklistItem(
@@ -84,7 +188,11 @@ export function removeChecklistItem(
     })
     .filter((item): item is ChecklistItem => Boolean(item));
 
-  return { items: changed ? filtered : items, changed };
+  if (!changed) {
+    return { items, changed: false };
+  }
+  const syncResult = syncChecklistCompletion(filtered);
+  return { items: syncResult.items, changed: true };
 }
 
 export function insertChecklistSibling(
@@ -97,7 +205,8 @@ export function insertChecklistSibling(
     if (current.id === targetId) {
       const next = [...items];
       next.splice(index + 1, 0, newItem);
-      return { items: next, changed: true };
+      const syncResult = syncChecklistCompletion(next);
+      return { items: syncResult.items, changed: true };
     }
     if (current.children?.length) {
       const childResult = insertChecklistSibling(current.children, targetId, newItem);
@@ -107,7 +216,8 @@ export function insertChecklistSibling(
           ...current,
           children: childResult.items,
         };
-        return { items: next, changed: true };
+        const syncResult = syncChecklistCompletion(next);
+        return { items: syncResult.items, changed: true };
       }
     }
   }
@@ -131,7 +241,8 @@ export function insertChecklistChild(
         ...current,
         children,
       };
-      return { items: next, changed: true };
+      const syncResult = syncChecklistCompletion(next);
+      return { items: syncResult.items, changed: true };
     }
     if (current.children?.length) {
       const childResult = insertChecklistChild(current.children, targetId, newItem);
@@ -141,7 +252,8 @@ export function insertChecklistChild(
           ...current,
           children: childResult.items,
         };
-        return { items: next, changed: true };
+        const syncResult = syncChecklistCompletion(next);
+        return { items: syncResult.items, changed: true };
       }
     }
   }
@@ -290,8 +402,13 @@ export function indentChecklistItem(
   }
   const previousChildren = getChecklistChildrenAtPath(removal.items, previousSiblingPath);
   const nextChildren = [...previousChildren, removal.removed];
-  const updatedItems = setChecklistChildrenAtPath(removal.items, previousSiblingPath, nextChildren);
-  return { items: updatedItems, changed: true };
+  const updatedItems = setChecklistChildrenAtPath(
+    removal.items,
+    previousSiblingPath,
+    nextChildren,
+  );
+  const syncResult = syncChecklistCompletion(updatedItems);
+  return { items: syncResult.items, changed: true };
 }
 
 export function outdentChecklistItem(
@@ -315,5 +432,6 @@ export function outdentChecklistItem(
     parentIndex + 1,
     removal.removed,
   );
-  return { items: updatedItems, changed: true };
+  const syncResult = syncChecklistCompletion(updatedItems);
+  return { items: syncResult.items, changed: true };
 }

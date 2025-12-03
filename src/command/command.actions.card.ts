@@ -62,6 +62,35 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       },
     },
     {
+      id: "card.checklist.add_task",
+      label: "Checklist · Ajouter une tâche",
+      scope: "card",
+      group: CARD_ACTION_GROUP,
+      kind: "create",
+      run: () => {
+        cardActionHandlers.addChecklistTask();
+      },
+    },
+    {
+      id: "card.checklist.add_subtask",
+      label: "Checklist · Ajouter une sous-tâche",
+      scope: "card",
+      group: CARD_ACTION_GROUP,
+      kind: "create",
+      run: () => {
+        cardActionHandlers.addChecklistSubTask();
+      },
+    },
+    {
+      id: "card.checklist.remove_task",
+      label: "Checklist · Supprimer la tâche",
+      scope: "card",
+      group: CARD_ACTION_GROUP,
+      run: () => {
+        cardActionHandlers.removeChecklistTask();
+      },
+    },
+    {
       id: "card.toggle_metadata",
       label: cardActionHandlers.isMetadataVisible
         ? "Masquer YAML / _sys"
