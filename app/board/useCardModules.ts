@@ -18,6 +18,15 @@ import {
   updateModuleTree,
   flattenModules,
 } from "./card-modules.tree";
+import {
+  indentChecklistItem,
+  insertChecklistChild,
+  insertChecklistSibling,
+  outdentChecklistItem,
+  removeChecklistItem,
+  toggleChecklistItem,
+  updateChecklistItemLabel,
+} from "./checklist.tree";
 
 export type CardModuleRemoveResult = {
   removed: boolean;
@@ -97,44 +106,32 @@ export function useCardModules() {
     return createdId;
   }, []);
 
-  const handleChecklistDraftChange = useCallback((moduleId: string, value: string) => {
-    setModules((prev) => {
-      const result = updateModuleTree(prev, moduleId, (module) => {
-        if (module.kind !== "checklist") return module;
-        return { ...module, draft: value };
-      });
-      return result.changed ? result.modules : prev;
-    });
-  }, []);
-
   const handleChecklistAddItem = useCallback((moduleId: string) => {
+    let createdId: string | null = null;
     setModules((prev) => {
       const result = updateModuleTree(prev, moduleId, (module) => {
         if (module.kind !== "checklist") return module;
-        const draft = (module.draft ?? "").trim();
-        if (!draft) return module;
-        const nextItem: ChecklistItem = { id: generateId(), label: draft, checked: false };
+        const nextItem: ChecklistItem = { id: generateId(), label: "", checked: false };
+        createdId = nextItem.id;
         return {
           ...module,
           config: { items: [...module.config.items, nextItem] },
-          draft: "",
         };
       });
       return result.changed ? result.modules : prev;
     });
+    return createdId;
   }, []);
 
   const handleChecklistToggleItem = useCallback((moduleId: string, itemId: string) => {
     setModules((prev) => {
       const result = updateModuleTree(prev, moduleId, (module) => {
         if (module.kind !== "checklist") return module;
+        const toggleResult = toggleChecklistItem(module.config.items, itemId);
+        if (!toggleResult.changed) return module;
         return {
           ...module,
-          config: {
-            items: module.config.items.map((item) =>
-              item.id === itemId ? { ...item, checked: !item.checked } : item,
-            ),
-          },
+          config: { items: toggleResult.items },
         };
       });
       return result.changed ? result.modules : prev;
@@ -145,16 +142,108 @@ export function useCardModules() {
     setModules((prev) => {
       const result = updateModuleTree(prev, moduleId, (module) => {
         if (module.kind !== "checklist") return module;
+        const removal = removeChecklistItem(module.config.items, itemId);
+        if (!removal.changed) return module;
         return {
           ...module,
-          config: {
-            items: module.config.items.filter((item) => item.id !== itemId),
-          },
+          config: { items: removal.items },
         };
       });
       return result.changed ? result.modules : prev;
     });
   }, []);
+
+  const handleChecklistInsertAfter = useCallback((moduleId: string, targetItemId: string) => {
+    let createdId: string | null = null;
+    setModules((prev) => {
+      const result = updateModuleTree(prev, moduleId, (module) => {
+        if (module.kind !== "checklist") return module;
+        const newItem: ChecklistItem = { id: generateId(), label: "", checked: false };
+        const insertResult = insertChecklistSibling(module.config.items, targetItemId, newItem);
+        if (!insertResult.changed) return module;
+        createdId = newItem.id;
+        return {
+          ...module,
+          config: { items: insertResult.items },
+        };
+      });
+      return result.changed ? result.modules : prev;
+    });
+    return createdId;
+  }, []);
+
+  const handleChecklistInsertChild = useCallback((moduleId: string, targetItemId: string) => {
+    let createdId: string | null = null;
+    setModules((prev) => {
+      const result = updateModuleTree(prev, moduleId, (module) => {
+        if (module.kind !== "checklist") return module;
+        const newItem: ChecklistItem = { id: generateId(), label: "", checked: false };
+        const insertResult = insertChecklistChild(module.config.items, targetItemId, newItem);
+        if (!insertResult.changed) return module;
+        createdId = newItem.id;
+        return {
+          ...module,
+          config: { items: insertResult.items },
+        };
+      });
+      return result.changed ? result.modules : prev;
+    });
+    return createdId;
+  }, []);
+
+  const handleChecklistIndentItem = useCallback((moduleId: string, itemId: string) => {
+    let moved = false;
+    setModules((prev) => {
+      const result = updateModuleTree(prev, moduleId, (module) => {
+        if (module.kind !== "checklist") return module;
+        const indentResult = indentChecklistItem(module.config.items, itemId);
+        if (!indentResult.changed) return module;
+        moved = true;
+        return {
+          ...module,
+          config: { items: indentResult.items },
+        };
+      });
+      return result.changed ? result.modules : prev;
+    });
+    return moved;
+  }, []);
+
+  const handleChecklistOutdentItem = useCallback((moduleId: string, itemId: string) => {
+    let moved = false;
+    setModules((prev) => {
+      const result = updateModuleTree(prev, moduleId, (module) => {
+        if (module.kind !== "checklist") return module;
+        const outdentResult = outdentChecklistItem(module.config.items, itemId);
+        if (!outdentResult.changed) return module;
+        moved = true;
+        return {
+          ...module,
+          config: { items: outdentResult.items },
+        };
+      });
+      return result.changed ? result.modules : prev;
+    });
+    return moved;
+  }, []);
+
+  const handleChecklistItemLabelChange = useCallback(
+    (moduleId: string, itemId: string, label: string) => {
+      setModules((prev) => {
+        const result = updateModuleTree(prev, moduleId, (module) => {
+          if (module.kind !== "checklist") return module;
+          const updateResult = updateChecklistItemLabel(module.config.items, itemId, label);
+          if (!updateResult.changed) return module;
+          return {
+            ...module,
+            config: { items: updateResult.items },
+          };
+        });
+        return result.changed ? result.modules : prev;
+      });
+    },
+    [],
+  );
 
   const handleTextareaChange = useCallback((moduleId: string, value: string) => {
     setModules((prev) => {
@@ -256,10 +345,14 @@ export function useCardModules() {
     handleAddTextareaModule,
     handleAddFileContextModule,
     handleAddMeetingNotesModule,
-    handleChecklistDraftChange,
     handleChecklistAddItem,
     handleChecklistToggleItem,
     handleChecklistRemoveItem,
+    handleChecklistInsertAfter,
+    handleChecklistInsertChild,
+    handleChecklistIndentItem,
+    handleChecklistOutdentItem,
+    handleChecklistItemLabelChange,
     handleTextareaChange,
     handleFileContextDraftChange,
     handleFileContextAddLink,

@@ -67,10 +67,14 @@ export function CardDialog({
     handleAddTextareaModule,
     handleAddFileContextModule,
     handleAddMeetingNotesModule,
-    handleChecklistDraftChange,
     handleChecklistAddItem,
+    handleChecklistInsertAfter,
+    handleChecklistInsertChild,
+    handleChecklistIndentItem,
+    handleChecklistOutdentItem,
     handleChecklistToggleItem,
     handleChecklistRemoveItem,
+    handleChecklistItemLabelChange,
     handleTextareaChange,
     handleFileContextDraftChange,
     handleFileContextAddLink,
@@ -115,6 +119,16 @@ export function CardDialog({
     ]
   );
 
+  const handleModuleSectionChange = (moduleId: string, newSection: string) => {
+    setModules((prev) =>
+      prev.map((m) =>
+        m.id === moduleId
+          ? { ...m, section: newSection }
+          : m
+      )
+    );
+  };
+  
   const addChecklistModule = useCallback(() => {
     const newId = handleAddChecklistModule();
     if (newId) {
@@ -407,16 +421,21 @@ export function CardDialog({
                   onRemoveModule={removeModule}
                   onTextareaChange={handleTextareaChange}
                   checklistHandlers={{
-                    onDraftChange: handleChecklistDraftChange,
-                    onAddItem: handleChecklistAddItem,
+                    onAddRootItem: handleChecklistAddItem,
+                    onInsertAfter: handleChecklistInsertAfter,
+                    onInsertChild: handleChecklistInsertChild,
                     onToggleItem: handleChecklistToggleItem,
                     onRemoveItem: handleChecklistRemoveItem,
+                    onLabelChange: handleChecklistItemLabelChange,
+                    onIndentItem: handleChecklistIndentItem,
+                    onOutdentItem: handleChecklistOutdentItem,
                   }}
                   fileContextHandlers={{
                     onDraftChange: handleFileContextDraftChange,
                     onAddLink: handleFileContextAddLink,
                     onRemoveLink: handleFileContextRemoveLink,
                   }}
+                  onModuleSectionChange={handleModuleSectionChange}
                 />
 
                 <ActionsPanel
@@ -438,6 +457,7 @@ export function CardDialog({
                   onAddFileContext={addFileContextModule}
                   metadataPreview={metadataPreview}
                   onSaveTemplate={card ? openSaveTemplateDialog : undefined}
+                  onModuleSectionChange={handleModuleSectionChange}
                 />
               </div>
             </div>

@@ -140,15 +140,38 @@ export function consumeSection(
 }
 
 export function parseChecklistItemsFromMarkdown(content: string): ChecklistItem[] {
-  return content
-    .split(/\r?\n/)
-    .map((line) => line.match(/^- \[( |x|X)\]\s*(.+)$/))
-    .filter((match): match is RegExpMatchArray => Boolean(match))
-    .map(([, state, label]) => ({
+  const root: { children: ChecklistItem[] } = { children: [] };
+  type StackEntry = { depth: number; node: { children?: ChecklistItem[] } };
+  const stack: StackEntry[] = [{ depth: -1, node: root }];
+
+  const normalizedLines = content.split(/\r?\n/);
+  for (const line of normalizedLines) {
+    const match = line.match(/^(\s*)- \[( |x|X)\]\s*(.+)$/);
+    if (!match) continue;
+    const [, indent, state, label] = match;
+    const spaceCount = indent.replace(/\t/g, "  ").length;
+    const depth = Math.floor(spaceCount / 2);
+
+    while (stack.length > 1 && stack[stack.length - 1].depth >= depth) {
+      stack.pop();
+    }
+
+    const parent = stack[stack.length - 1];
+    if (!parent.node.children) {
+      parent.node.children = [];
+    }
+
+    const item: ChecklistItem = {
       id: generateId(),
       label: label.trim(),
       checked: state.trim().toLowerCase() === "x",
-    }));
+    };
+
+    parent.node.children.push(item);
+    stack.push({ depth, node: item });
+  }
+
+  return root.children ?? [];
 }
 
 export function parseFileListFromMarkdown(content: string): string[] {

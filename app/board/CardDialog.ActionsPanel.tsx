@@ -13,6 +13,7 @@ type ActionsPanelProps = {
   onAddFileContext: () => void;
   onToggleMetadata: () => void;
   onSaveTemplate?: () => void;
+  onModuleSectionChange: (moduleId: string, section: string) => void;
 };
 
 export function ActionsPanel({
