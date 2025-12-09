@@ -8,7 +8,16 @@ import type {
   BranchInfo,
 } from "./board/types";
 import type { FilesystemBoardDescriptor } from "./board/board-filesystem";
-import { DEFAULT_COLUMNS, getColumnFsPath } from "./board/board-filesystem";
+import {
+  DEFAULT_COLUMNS,
+  getColumnFsPath,
+  resolveBoardSettingsPath,
+} from "./board/board-filesystem";
+import {
+  mergeCardIdsWithOrder,
+  normalizeCardsOrder,
+  type CardsOrderMap,
+} from "./board/card-order";
 import type { BoardDTO } from "@/lib/vault/types";
 import workspaces from "@/workspaces.json";
 
@@ -229,6 +238,7 @@ export async function loadBoardForBranch(
     columnsMeta,
     branchSettings.columnsOrder
   );
+  const cardsOrderSettings = normalizeCardsOrder(branchSettings.cardsOrder);
 
   const board: BoardWithContext = {
     workspace: "default",
@@ -253,7 +263,7 @@ export async function loadBoardForBranch(
     if (!meta) continue;
     const columnSettings = await loadColumnSettings(meta.dirPath);
     const columnRelativePath = path.relative(context.projectRoot, meta.dirPath);
-    const cardIds: string[] = [];
+    const filesystemCardIds: string[] = [];
     let columnEntries: Dirent[] = [];
     try {
       columnEntries = await fs.readdir(meta.dirPath, { withFileTypes: true });
@@ -290,15 +300,20 @@ export async function loadBoardForBranch(
         sys,
         content: content.trim(),
       };
-      cardIds.push(cardId);
+      filesystemCardIds.push(cardId);
     }
+
+    const orderedCardIds = mergeCardIdsWithOrder(
+      filesystemCardIds,
+      cardsOrderSettings[columnId]
+    );
 
     board.columns[columnId] = {
       id: columnId,
       path: columnRelativePath,
       kind: meta.kind,
       settings: columnSettings,
-      cardIds,
+      cardIds: orderedCardIds,
     };
   }
 
@@ -311,6 +326,7 @@ export async function loadBoard(
   const boardContext = await resolveBoardContext(board);
   const columnsMeta = await collectBoardColumnsFromDescriptor(board);
   const columnsOrder = buildBoardColumnsOrder(columnsMeta);
+  const cardsOrderSettings = await loadCardsOrderForBoard(board);
 
   const normalizedBoard: BoardWithContext = {
     workspace: boardContext.workspaceName,
@@ -339,11 +355,15 @@ export async function loadBoard(
       boardContext.projectRoot,
       meta
     );
-    const cardIds = await loadCardsForColumn(
+    const filesystemCardIds = await loadCardsForColumn(
       columnId,
       meta,
       boardContext.projectRoot,
       normalizedBoard
+    );
+    const orderedCardIds = mergeCardIdsWithOrder(
+      filesystemCardIds,
+      cardsOrderSettings[columnId]
     );
 
     normalizedBoard.columns[columnId] = {
@@ -351,7 +371,7 @@ export async function loadBoard(
       path: columnRelativePath,
       kind: determineColumnKind(columnId),
       settings: columnSettings,
-      cardIds,
+      cardIds: orderedCardIds,
     };
   }
 
@@ -497,6 +517,21 @@ async function loadCardsForColumn(
   }
 
   return cardIds;
+}
+
+async function loadCardsOrderForBoard(
+  board: FilesystemBoardDescriptor
+): Promise<CardsOrderMap> {
+  const settingsPath = await resolveBoardSettingsPath(board);
+  try {
+    const { frontmatter } = await readMarkdown(settingsPath);
+    return normalizeCardsOrder(frontmatter.cardsOrder);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+    return {};
+  }
 }
 
 function createDefaultCardSys(cardId: string): BoardDTO["cards"][string]["sys"] {

@@ -7,6 +7,9 @@ export const BRANCH_ROOT_DIR = "branches";
 export const BRANCH_BOARD_DIR = "branch";
 export const ISOLATED_DIR = "isolated";
 export const DEFAULT_COLUMNS = ["todo", "doing", "done"] as const;
+const COLUMN_SETTINGS_FILE = "_column_settings.md";
+const BRANCH_SETTINGS_FILE = "_branch_settings.md";
+const GLOBAL_SETTINGS_FILE = "_global_settings.md";
 
 export type BoardKind = "branch" | "isolated";
 
@@ -130,6 +133,56 @@ export function resolveBoardFromUrl(
     fsPath: path.join(branchRoot, ISOLATED_DIR, params.boardName),
     slug: params.boardName,
   };
+}
+
+export function resolveBranchRootPath(
+  board: FilesystemBoardDescriptor
+): string {
+  if (board.kind === "branch") {
+    return path.dirname(board.fsPath);
+  }
+  return path.dirname(path.dirname(board.fsPath));
+}
+
+export async function resolveBoardSettingsPath(
+  board: FilesystemBoardDescriptor
+): Promise<string> {
+  const columnSettingsPath = path.join(board.fsPath, COLUMN_SETTINGS_FILE);
+  if (await pathExists(columnSettingsPath)) {
+    return columnSettingsPath;
+  }
+
+  const branchRoot = resolveBranchRootPath(board);
+  const branchSettingsPath = path.join(branchRoot, BRANCH_SETTINGS_FILE);
+  if (await pathExists(branchSettingsPath)) {
+    return branchSettingsPath;
+  }
+
+  const globalSettingsPath = await resolveGlobalSettingsPath(branchRoot);
+  if (globalSettingsPath) {
+    return globalSettingsPath;
+  }
+
+  throw new Error(
+    `Unable to locate ${GLOBAL_SETTINGS_FILE} for board at '${board.fsPath}'`
+  );
+}
+
+async function resolveGlobalSettingsPath(
+  branchRootPath: string
+): Promise<string | null> {
+  let currentDir = branchRootPath;
+  while (true) {
+    const candidate = path.join(currentDir, GLOBAL_SETTINGS_FILE);
+    if (await pathExists(candidate)) {
+      return candidate;
+    }
+    const parent = path.dirname(currentDir);
+    if (parent === currentDir) {
+      return null;
+    }
+    currentDir = parent;
+  }
 }
 
 export async function createIsolatedBoard(

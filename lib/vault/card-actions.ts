@@ -132,7 +132,14 @@ export async function moveCardFile(
   // ex: "branches/feat__harmonisation-site-v1/isolated/default/todo"
 
   const segments = currentDirRelative.split(path.sep);
-  const branchRootRelative = segments.slice(0, -1).join(path.sep); // sans la colonne
+  const branchRootSegments = segments.slice(0, -1);
+  if (
+    branchRootSegments.length > 0 &&
+    branchRootSegments[branchRootSegments.length - 1] === "_extras"
+  ) {
+    branchRootSegments.pop();
+  }
+  const branchRootRelative = branchRootSegments.join(path.sep); // sans la colonne
   // ex: "branches/feat__harmonisation-site-v1/isolated/default"
 
   const isCoreColumn = ["todo", "doing", "done"].includes(targetColumnId);
@@ -141,7 +148,9 @@ export async function moveCardFile(
     : path.join("_extras", targetColumnId);
 
   // Nouveau dossier (même branche, autre colonne)
-  const targetDirRelative = path.join(branchRootRelative, targetColumnDirName);
+  const targetDirRelative = branchRootRelative
+    ? path.join(branchRootRelative, targetColumnDirName)
+    : targetColumnDirName;
   const targetAbsDir = path.join(projectAbsPath, targetDirRelative);
 
   const newPath = path.join(targetAbsDir, path.basename(absPath));

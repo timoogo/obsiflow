@@ -1,4 +1,4 @@
-import type { CommandAction } from "@/command/command.types";
+import type { CommandAction, SearchableCard } from "@/command/command.types";
 import { useCommandCenterStore } from "@/store/command-center.store";
 import type { BoardWithContext } from "@/lib/server/board/types";
 import {
@@ -6,6 +6,8 @@ import {
   descriptorToQuery,
   type BoardDescriptor,
 } from "@/lib/obsiflow/board.identity";
+import { logToExternal } from "@/lib/logging/external-logger";
+import { requestCardMoveFromCommand } from "@/command/command.board.helpers";
 
 async function fetchBoardSnapshot(descriptor: BoardDescriptor) {
   const params = descriptorToQuery(descriptor);
@@ -43,16 +45,88 @@ function dispatchCreateCardDialog(columnId?: string | null) {
   );
 }
 
-type SearchableCard = {
-  id: string;
-  title: string;
-  path?: string | null;
-  columnName?: string | null;
-};
+function resolveColumnLabel(column: BoardWithContext["columns"][string] | undefined) {
+  if (!column) return "";
+  const settings = column.settings ?? {};
+  if (typeof settings?.label === "string" && settings.label.trim().length > 0) {
+    return settings.label;
+  }
+  if (typeof settings?.name === "string" && settings.name.trim().length > 0) {
+    return settings.name;
+  }
+  return column.id;
+}
 
-function getCardsForBoard(boardId: string): SearchableCard[] {
-  // TODO: plug sur ton store de board / ton loader réel
-  return [];
+function buildColumnOptions(board: BoardWithContext, cardColumnId: string) {
+  return board.columnsOrder
+    .filter(
+      (columnId) => columnId !== cardColumnId && Boolean(board.columns[columnId])
+    )
+    .map((columnId) => {
+      const column = board.columns[columnId];
+      return {
+        id: columnId,
+        label: resolveColumnLabel(column),
+        description:
+          typeof column?.settings?.description === "string"
+            ? column.settings.description
+            : null,
+      };
+    });
+}
+
+function deriveCardTitle(card: BoardWithContext["cards"][string]): string {
+  const yaml = card.yaml ?? {};
+  const titleCandidates = [yaml?.title, yaml?.name, yaml?.label].filter(
+    (value): value is string => typeof value === "string" && value.trim().length > 0
+  );
+  if (titleCandidates.length > 0) {
+    return titleCandidates[0]!.trim();
+  }
+  if (typeof card.content === "string") {
+    const firstLine =
+      card.content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0) ?? "";
+    if (firstLine.length > 0) {
+      return firstLine;
+    }
+  }
+  return card.id;
+}
+
+function buildSearchableCards(board: BoardWithContext): SearchableCard[] {
+  const result: SearchableCard[] = [];
+  const cards = board.cards ?? {};
+  const seen = new Set<string>();
+
+  const pushCard = (cardId: string, columnId?: string | null) => {
+    if (seen.has(cardId)) return;
+    const card = cards[cardId];
+    if (!card) return;
+    const column =
+      (columnId ? board.columns?.[columnId] : undefined) ??
+      (card.columnId ? board.columns?.[card.columnId] : undefined);
+    result.push({
+      id: card.id,
+      title: deriveCardTitle(card),
+      path: card.path ?? null,
+      columnName: column ? resolveColumnLabel(column) : null,
+      columnId: column ? column.id : card.columnId ?? null,
+    });
+    seen.add(cardId);
+  };
+
+  board.columnsOrder.forEach((columnId) => {
+    const column = board.columns?.[columnId];
+    if (!column) return;
+    (column.cardIds ?? []).forEach((cardId) => pushCard(cardId, columnId));
+  });
+
+  Object.values(cards).forEach((card) => pushCard(card.id, card.columnId));
+
+  return result;
 }
 
 
@@ -68,9 +142,19 @@ const boardActions: CommandAction[] = [
       const { currentProjectId, currentBoardId } = executionContext;
       if (!currentProjectId || !currentBoardId) {
         console.warn("[CommandCenter] create_card sans project ou board actif");
+        logToExternal(
+          "BOARD_ACTION",
+          "WARN",
+          "create_card sans project ou board actif"
+        );
         return;
       }
       try {
+        logToExternal(
+          "BOARD_ACTION",
+          "INFO",
+          `create_card requested for board ${currentBoardId}`
+        );
         const descriptor = descriptorFromIdentifier(
           currentProjectId,
           currentBoardId
@@ -79,11 +163,23 @@ const boardActions: CommandAction[] = [
         const columnId = selectDefaultColumnId(board);
         if (!columnId) {
           console.warn("[CommandCenter] Aucun columnId disponible");
+          logToExternal(
+            "BOARD_ACTION",
+            "WARN",
+            "create_card impossible: aucun columnId"
+          );
           return;
         }
         dispatchCreateCardDialog(columnId);
       } catch (error) {
         console.error("[CommandCenter] create_card failed", error);
+        const message =
+          error instanceof Error ? error.message : "Unknown failure";
+        logToExternal(
+          "BOARD_ACTION",
+          "ERROR",
+          `create_card failed: ${message}`
+        );
       }
     },
   },
@@ -96,19 +192,154 @@ const boardActions: CommandAction[] = [
     scope: "board",
     autoClose: false, // IMPORTANT : on ne ferme pas la palette
     group: "Actions du board",
-    run: (executionContext) => {
-      const { currentBoardId } = executionContext;
-      if (!currentBoardId) {
+    run: async (executionContext) => {
+      const { currentProjectId, currentBoardId } = executionContext;
+      if (!currentProjectId || !currentBoardId) {
         console.warn("[CommandCenter] search_cards sans board actif");
+        logToExternal(
+          "BOARD_ACTION",
+          "WARN",
+          "search_cards sans project ou board actif"
+        );
         return;
       }
-  
+
       const { enterCardSearchMode } = useCommandCenterStore.getState();
-  
-      // TODO: remplace par ta vraie source de cards
-      const cards = getCardsForBoard(currentBoardId);
-  
-      enterCardSearchMode(cards);
+      try {
+        const descriptor = descriptorFromIdentifier(
+          currentProjectId,
+          currentBoardId
+        );
+        const board = await fetchBoardSnapshot(descriptor);
+        const cards = buildSearchableCards(board);
+        if (cards.length === 0) {
+          logToExternal(
+            "BOARD_ACTION",
+            "WARN",
+            `search_cards: aucune carte disponible sur ${currentBoardId}`
+          );
+          return;
+        }
+        logToExternal(
+          "BOARD_ACTION",
+          "INFO",
+          `search_cards triggered for board ${currentBoardId}`
+        );
+        enterCardSearchMode(cards);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Unknown failure";
+        logToExternal(
+          "BOARD_ACTION",
+          "WARN",
+          `search_cards failed: ${message}`
+        );
+      }
+    },
+  },
+
+  {
+    id: "board.move_card_to_column",
+    label: "Déplacer la carte vers…",
+    description: "Déplacer la carte sélectionnée vers une autre colonne.",
+    scope: "board",
+    group: "Actions du board",
+    run: async (executionContext) => {
+      const {
+        currentProjectId,
+        currentBoardId,
+        focusedCardId,
+        activeCardId,
+      } = executionContext;
+      if (!currentProjectId || !currentBoardId) {
+        logToExternal(
+          "COMMAND",
+          "WARN",
+          "board.move_card_to_column invoked with missing project or board context"
+        );
+        console.warn(
+          "[CommandCenter] move_card_to_column sans project ou board actif"
+        );
+        return;
+      }
+      try {
+        const store = useCommandCenterStore.getState();
+        const descriptor = descriptorFromIdentifier(
+          currentProjectId,
+          currentBoardId
+        );
+        const board = await fetchBoardSnapshot(descriptor);
+
+        let cardId = focusedCardId ?? activeCardId ?? null;
+        if (!cardId) {
+          logToExternal(
+            "COMMAND",
+            "WARN",
+            "board.move_card_to_column invoked with no focused card"
+          );
+        }
+        let card = cardId ? board.cards?.[cardId] : undefined;
+
+        if (!card) {
+          const searchableCards = buildSearchableCards(board);
+          if (!searchableCards.length) {
+            logToExternal(
+              "BOARD_ACTION",
+              "WARN",
+              "move_card_to_column: aucune carte disponible"
+            );
+            return;
+          }
+          const pickedCardId = await store.openCardPickerForMove(
+            searchableCards,
+            board.columnsOrder ?? []
+          );
+          if (!pickedCardId) {
+            return;
+          }
+          cardId = pickedCardId;
+          card = board.cards?.[cardId];
+        }
+
+        if (!card || !cardId) {
+          logToExternal(
+            "BOARD_ACTION",
+            "WARN",
+            "move_card_to_column: carte introuvable après sélection"
+          );
+          return;
+        }
+
+        const columnOptions = buildColumnOptions(board, card.columnId);
+        if (columnOptions.length === 0) {
+          logToExternal(
+            "BOARD_ACTION",
+            "WARN",
+            `move_card_to_column: aucune colonne disponible pour ${cardId}`
+          );
+          return;
+        }
+        const { openColumnPicker } = store;
+        const targetColumnId = await openColumnPicker(columnOptions);
+        if (!targetColumnId) {
+          return;
+        }
+        logToExternal(
+          "BOARD_ACTION",
+          "INFO",
+          `move_card (source=command_palette) id=${cardId} from=${card.columnId} to=${targetColumnId}`
+        );
+        requestCardMoveFromCommand(cardId, targetColumnId);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Unknown failure";
+        logToExternal(
+          "BOARD_ACTION",
+          "ERROR",
+          `move_card_to_column failed: ${message}`
+        );
+        throw error;
+      }
     },
   },
   
@@ -124,6 +355,11 @@ const boardActions: CommandAction[] = [
         boardId: executionContext.currentBoardId,
         context: executionContext.context,
       });
+      logToExternal(
+        "BOARD_ACTION",
+        "INFO",
+        `open_branch_switcher for board ${executionContext.currentBoardId ?? "unknown"}`
+      );
     },
   },
 ];

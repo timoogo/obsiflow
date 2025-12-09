@@ -1,14 +1,18 @@
+import fs from "fs/promises";
 import path from "path";
+import matter from "gray-matter";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 import type { BoardWithContext } from "@/lib/server/board/types";
 import {
   getProjectSettings,
   loadBoard as loadBoardFromFilesystem,
+  readMarkdown,
 } from "@/lib/server/board";
 import {
   resolveBoardFromUrl,
   type FilesystemBoardDescriptor,
   DEFAULT_COLUMNS,
+  resolveBoardSettingsPath,
 } from "@/lib/server/board/board-filesystem";
 import {
   createCard,
@@ -22,6 +26,11 @@ import {
   type TemplateModuleInstance,
   type TemplateVariableDefinition,
 } from "@/core/template-renderer";
+import {
+  moveCardInOrderMap,
+  normalizeCardsOrder,
+} from "@/lib/server/board/card-order";
+import { logToExternal } from "@/lib/logging/external-logger";
 
 type ExtendedProjectSettings = Awaited<
   ReturnType<typeof getProjectSettings>
@@ -157,13 +166,44 @@ export async function createCardInColumn(
 type MoveCardParams = {
   cardPath: string;
   targetColumnId: string;
+  toIndex?: number | null;
 };
 
 export async function moveCard(
   descriptor: BoardDescriptor,
-  { cardPath, targetColumnId }: MoveCardParams
+  { cardPath, targetColumnId, toIndex }: MoveCardParams
 ): Promise<void> {
+  const filesystemDescriptor = await resolveFilesystemDescriptor(descriptor);
+  const board = await loadBoardFromFilesystem(filesystemDescriptor);
+  const card = findCardInBoard(board, cardPath);
+  if (!card) {
+    logToExternal(
+      "MOVE_CARD",
+      "WARN",
+      `Card not found for path ${cardPath ?? "unknown"}`
+    );
+    throw new Error(`Card not found for path '${cardPath}'`);
+  }
+
+  logToExternal(
+    "MOVE_CARD",
+    "DEBUG",
+    `Moving card ${card.id} from ${card.columnId} -> ${targetColumnId}`
+  );
   await moveCardFile(descriptor.projectId, cardPath, targetColumnId);
+
+  await persistCardsOrderUpdate(filesystemDescriptor, {
+    cardId: card.id,
+    fromColumnId: card.columnId,
+    toColumnId: targetColumnId,
+    toIndex,
+  });
+
+  logToExternal(
+    "MOVE_CARD",
+    "INFO",
+    `Moved card ${card.id} from ${card.columnId} -> ${targetColumnId}`
+  );
 }
 
 type DeleteCardParams = {
@@ -232,6 +272,58 @@ function resolveColumnAbsolutePath(
     return path.join(filesystemDescriptor.fsPath, columnId);
   }
   return path.join(filesystemDescriptor.fsPath, "_extras", columnId);
+}
+
+function findCardInBoard(
+  board: BoardWithContext,
+  cardPath: string
+): BoardWithContext["cards"][string] | null {
+  if (!cardPath) {
+    return null;
+  }
+  return (
+    Object.values(board.cards).find((entry) => entry.path === cardPath) ?? null
+  );
+}
+
+type CardsOrderUpdate = {
+  cardId: string;
+  fromColumnId: string;
+  toColumnId: string;
+  toIndex?: number | null;
+};
+
+async function persistCardsOrderUpdate(
+  board: FilesystemBoardDescriptor,
+  update: CardsOrderUpdate
+) {
+  const settingsPath = await resolveBoardSettingsPath(board);
+  let frontmatter: Record<string, unknown> = {};
+  let content = "";
+  try {
+    const parsed = await readMarkdown(settingsPath);
+    frontmatter = parsed.frontmatter ?? {};
+    content = parsed.content ?? "";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  const currentOrder = normalizeCardsOrder(frontmatter.cardsOrder);
+  const nextOrder = moveCardInOrderMap(
+    currentOrder,
+    update.cardId,
+    update.fromColumnId,
+    update.toColumnId,
+    update.toIndex
+  );
+
+  const serialized = matter.stringify(content ?? "", {
+    ...frontmatter,
+    cardsOrder: nextOrder,
+  });
+  await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+  await fs.writeFile(settingsPath, serialized, "utf8");
 }
 
 function slugifyTemplateId(name: string) {

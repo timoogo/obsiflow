@@ -1,4 +1,5 @@
 import { CommandExecutionContext, CommandAction } from "./command.types";
+import { logToExternal } from "@/lib/logging/external-logger";
 
 const CARD_ACTION_GROUP = "Actions de la card";
 
@@ -18,6 +19,11 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       scope: "card",
       group: CARD_ACTION_GROUP,
       run: () => {
+        logToExternal(
+          "CARD_ACTION",
+          "INFO",
+          "card.mode_inside_toggle triggered"
+        );
         cardActionHandlers.toggleInsideModule();
       },
     },
@@ -28,6 +34,7 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       kind: "create",
       run: () => {
+        logToExternal("CARD_ACTION", "INFO", "card.add_checklist triggered");
         cardActionHandlers.addChecklist();
       },
     },
@@ -38,6 +45,7 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       kind: "create",
       run: () => {
+        logToExternal("CARD_ACTION", "INFO", "card.add_meeting_notes triggered");
         cardActionHandlers.addMeetingNotes();
       },
     },
@@ -48,6 +56,7 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       kind: "create",
       run: () => {
+        logToExternal("CARD_ACTION", "INFO", "card.add_textarea triggered");
         cardActionHandlers.addTextarea();
       },
     },
@@ -58,6 +67,7 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       kind: "create",
       run: () => {
+        logToExternal("CARD_ACTION", "INFO", "card.add_file_context triggered");
         cardActionHandlers.addFileContext();
       },
     },
@@ -68,6 +78,7 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       kind: "create",
       run: () => {
+        logToExternal("CARD_ACTION", "INFO", "card.checklist.add_task triggered");
         cardActionHandlers.addChecklistTask();
       },
     },
@@ -78,6 +89,11 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       kind: "create",
       run: () => {
+        logToExternal(
+          "CARD_ACTION",
+          "INFO",
+          "card.checklist.add_subtask triggered"
+        );
         cardActionHandlers.addChecklistSubTask();
       },
     },
@@ -87,6 +103,11 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       scope: "card",
       group: CARD_ACTION_GROUP,
       run: () => {
+        logToExternal(
+          "CARD_ACTION",
+          "INFO",
+          "card.checklist.remove_task triggered"
+        );
         cardActionHandlers.removeChecklistTask();
       },
     },
@@ -99,6 +120,11 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       run: () => {
         cardActionHandlers.toggleMetadata();
+        logToExternal(
+          "CARD_ACTION",
+          "INFO",
+          "card.toggle_metadata triggered"
+        );
       },
     },
     {
@@ -109,6 +135,11 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       group: CARD_ACTION_GROUP,
       kind: "external",
       run: () => {
+        logToExternal(
+          "CARD_ACTION",
+          "INFO",
+          "card.save_template triggered"
+        );
         return cardActionHandlers.saveTemplate();
       },
     },
@@ -122,6 +153,11 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
       run: (executionContext) => {
         const handlers = executionContext.cardActionHandlers;
         if (!handlers) return;
+        logToExternal(
+          "CARD_ACTION",
+          "INFO",
+          "card.open_in_obsidian triggered"
+        );
         handlers.openInObsidian();
       },
     }

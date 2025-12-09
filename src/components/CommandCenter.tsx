@@ -6,7 +6,7 @@ import {
   getAvailableActions,
   groupActionsByScope,
 } from "@/command/command.registry";
-import type { CommandAction, CommandScope } from "@/command/command.types";
+import type { CommandAction, CommandScope, SearchableCard } from "@/command/command.types";
 import {
   CommandDialog,
   CommandEmpty,
@@ -18,6 +18,7 @@ import {
 import { useCommandCenterStore } from "@/store/command-center.store";
 import { Eye, Link2, Plus, Search } from "lucide-react";
 import { openCardFromCommand } from "@/command/command.board.helpers";
+import { logToExternal } from "@/lib/logging/external-logger";
 
 const SCOPE_ORDER: CommandScope[] = ["card", "board", "global"];
 const SCOPE_LABELS: Record<CommandScope, string> = {
@@ -62,14 +63,20 @@ function CommandCenter() {
     currentProjectId,
     currentBoardId,
     activeCardId,
+    focusedCardId,
     currentTemplateId,
     cardActionHandlers,
     mode,
     searchableCards,
+    columnPickerOptions,
+    cardPickerCards,
+    cardPickerColumnsOrder,
     open,
     close,
     toggle,
     resetMode,
+    completeColumnPicker,
+    completeCardPicker,
   } = useCommandCenterStore();
   
 
@@ -80,10 +87,20 @@ function CommandCenter() {
       currentProjectId,
       currentBoardId,
       activeCardId,
+      focusedCardId,
       currentTemplateId,
       cardActionHandlers,
     }),
-    [scope, context, currentProjectId, currentBoardId, activeCardId, currentTemplateId, cardActionHandlers],
+    [
+      scope,
+      context,
+      currentProjectId,
+      currentBoardId,
+      activeCardId,
+      focusedCardId,
+      currentTemplateId,
+      cardActionHandlers,
+    ],
   );
 
   const actions = useMemo(
@@ -93,16 +110,53 @@ function CommandCenter() {
 
   const groupedActions = useMemo(() => groupActionsByScope(actions), [actions]);
 
+  const cardsByColumn = useMemo(() => {
+    const map = new Map<string, SearchableCard[]>();
+    const unassigned: SearchableCard[] = [];
+    cardPickerCards.forEach((card) => {
+      if (card.columnId) {
+        const list = map.get(card.columnId) ?? [];
+        list.push(card);
+        map.set(card.columnId, list);
+      } else {
+        unassigned.push(card);
+      }
+    });
+    return { map, unassigned };
+  }, [cardPickerCards]);
+
   const handleActionSelect = useCallback(
     (action: CommandAction) => {
       const result = action.run(executionContext);
-  
-      // par défaut on ferme, sauf si autoClose === false
+      const actionPromise = Promise.resolve(result);
+
+      actionPromise
+        .then(() => {
+          logToExternal(
+            "COMMAND",
+            "INFO",
+            `Action ${action.id} executed successfully`
+          );
+        })
+        .catch((error) => {
+          console.error(
+            `[CommandCenter] action ${action.id} failed`,
+            error
+          );
+          const message =
+            error instanceof Error ? error.message : "Unknown failure";
+          logToExternal(
+            "COMMAND",
+            "WARN",
+            `Action ${action.id} failed: ${message}`
+          );
+        });
+
       if (action.autoClose === false) {
         return;
       }
-  
-      Promise.resolve(result).finally(() => {
+
+      actionPromise.finally(() => {
         close();
       });
     },
@@ -223,6 +277,93 @@ function CommandCenter() {
         </CommandItem>
       ))}
     </CommandGroup>
+  )}
+
+  {mode === "column-select" && (
+    <CommandGroup heading="Choisir une colonne">
+      {columnPickerOptions.map((option) => (
+        <CommandItem
+          key={option.id}
+          value={`${option.id} ${option.label}`}
+          onSelect={() => {
+            completeColumnPicker(option.id);
+          }}
+        >
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium">{option.label}</span>
+            <span className="text-xs text-muted-foreground">
+              {option.description ?? option.id}
+            </span>
+          </div>
+        </CommandItem>
+      ))}
+      {columnPickerOptions.length === 0 && (
+        <CommandItem disabled>Aucune colonne disponible</CommandItem>
+      )}
+    </CommandGroup>
+  )}
+
+  {mode === "card-select" && (
+    <>
+      <CommandGroup heading="Choisir une carte" />
+      {cardPickerColumnsOrder.map((columnId) => {
+        const cardsForColumn = cardsByColumn.map.get(columnId);
+        if (!cardsForColumn || cardsForColumn.length === 0) {
+          return null;
+        }
+        const heading =
+          cardsForColumn[0]?.columnName ?? columnId ?? "Colonne sans nom";
+        return (
+          <CommandGroup key={columnId} heading={heading}>
+            {cardsForColumn.map((card) => (
+              <CommandItem
+                key={card.id}
+                value={`${card.id} ${card.title}`}
+                onSelect={() => {
+                  completeCardPicker(card.id);
+                }}
+              >
+                <div className="flex flex-col gap-1">
+                  <span className="text-sm font-medium">{card.title}</span>
+                  {card.path && (
+                    <span className="text-xs text-muted-foreground">
+                      {card.path}
+                    </span>
+                  )}
+                </div>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        );
+      })}
+      {cardsByColumn.unassigned.length > 0 && (
+        <CommandGroup heading="Autres cartes">
+          {cardsByColumn.unassigned.map((card) => (
+            <CommandItem
+              key={card.id}
+              value={`${card.id} ${card.title}`}
+              onSelect={() => {
+                completeCardPicker(card.id);
+              }}
+            >
+              <div className="flex flex-col gap-1">
+                <span className="text-sm font-medium">{card.title}</span>
+                {card.path && (
+                  <span className="text-xs text-muted-foreground">
+                    {card.path}
+                  </span>
+                )}
+              </div>
+            </CommandItem>
+          ))}
+        </CommandGroup>
+      )}
+      {cardPickerCards.length === 0 && (
+        <CommandGroup>
+          <CommandItem disabled>Aucune carte disponible</CommandItem>
+        </CommandGroup>
+      )}
+    </>
   )}
 </CommandList>
 

@@ -11,6 +11,9 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 
+import { logToExternal } from "@/lib/logging/external-logger";
+
+
 type CardView = BoardDTO["cards"][string] & {
   displayTitle: string;
   descriptionPreview: string;
@@ -27,6 +30,7 @@ export type BoardColumnsProps = {
   onMoveCard: (card: CardView, targetColumnId: string) => void | Promise<void>;
   onDeleteCard: (card: CardView) => void | Promise<void>;
   onOpenInObsidian: (card: CardView) => void;
+  onCardFocus?: (card: CardView, columnId: string) => void;
   onColumnCreateCard?: (columnId: string) => void;
   onColumnRename?: (columnId: string) => void;
   onColumnDelete?: (columnId: string) => void;
@@ -41,6 +45,7 @@ type BoardCardProps = {
   onMoveCard: (card: CardView, targetColumnId: string) => void | Promise<void>;
   onDeleteCard: (card: CardView) => void | Promise<void>;
   onOpenInObsidian: (card: CardView) => void;
+  onCardFocus?: (card: CardView, columnId: string) => void;
   isBusy?: boolean;
 };
 
@@ -52,6 +57,7 @@ function BoardCard({
   onMoveCard,
   onDeleteCard,
   onOpenInObsidian,
+  onCardFocus,
   isBusy,
 }: BoardCardProps) {
   const moveTargets = columns.filter((column) => column.id !== currentColumnId);
@@ -62,7 +68,15 @@ function BoardCard({
       <ContextMenuTrigger asChild>
         <article
           className="rounded-md border bg-background p-3 text-sm shadow-sm transition hover:border-primary"
-          onDoubleClick={() => onOpenCard(card)}
+          onDoubleClick={() => {
+            onCardFocus?.(card, currentColumnId);
+            logToExternal(
+              "BOARD_ACTION",
+              "INFO",
+              `open_card (source=double_click) id=${card.id} column=${currentColumnId} path=${card.path}`
+            );
+            onOpenCard(card);
+          }}
         >
           <p className="font-medium leading-tight">{card.displayTitle}</p>
           {card.descriptionPreview && (
@@ -78,6 +92,12 @@ function BoardCard({
           disabled={disabled}
           onSelect={(event) => {
             event.preventDefault();
+            onCardFocus?.(card, currentColumnId);
+            logToExternal(
+              "BOARD_ACTION",
+              "INFO",
+              `open_card (source=context_menu) id=${card.id} column=${currentColumnId} path=${card.path}`
+            );
             onOpenCard(card);
           }}
         >
@@ -88,6 +108,12 @@ function BoardCard({
           disabled={disabled}
           onSelect={(event) => {
             event.preventDefault();
+            onCardFocus?.(card, currentColumnId);
+            logToExternal(
+              "BOARD_ACTION",
+              "INFO",
+              `open_in_obsidian (source=context_menu) path=${card.path} id=${card.id} column=${currentColumnId}`
+            );
             onOpenInObsidian(card);
           }}
         >
@@ -107,6 +133,12 @@ function BoardCard({
                   disabled={disabled}
                   onSelect={(event) => {
                     event.preventDefault();
+                    onCardFocus?.(card, currentColumnId);
+                    logToExternal(
+                      "BOARD_ACTION",
+                      "INFO",
+                      `move_card (source=context_menu) id=${card.id} from=${currentColumnId} to=${target.id}`
+                    );
                     onMoveCard(card, target.id);
                   }}
                 >
@@ -123,6 +155,12 @@ function BoardCard({
           disabled={disabled}
           onSelect={(event) => {
             event.preventDefault();
+            onCardFocus?.(card, currentColumnId);
+            logToExternal(
+              "BOARD_ACTION",
+              "INFO",
+              `delete_card (source=context_menu) id=${card.id} column=${currentColumnId} path=${card.path}`
+            );
             onDeleteCard(card);
           }}
         >
@@ -140,6 +178,7 @@ export default function BoardColumns({
   onMoveCard,
   onDeleteCard,
   onOpenInObsidian,
+  onCardFocus,
   onColumnCreateCard,
   onColumnRename,
   onColumnDelete,
@@ -176,6 +215,7 @@ export default function BoardColumns({
                       onMoveCard={onMoveCard}
                       onDeleteCard={onDeleteCard}
                       onOpenInObsidian={onOpenInObsidian}
+                      onCardFocus={onCardFocus}
                       isBusy={isBusy}
                     />
                   ))

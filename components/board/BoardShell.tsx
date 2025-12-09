@@ -4,10 +4,12 @@ import { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { BoardWithContext } from "@/lib/server/board/types";
 import { descriptorToIdentifier, descriptorToQuery } from "@/lib/obsiflow/board.identity";
+import { logToExternal } from "@/lib/logging/external-logger";
 import BoardHeader from "./BoardHeader";
 import BoardColumns from "./BoardColumns";
 import { CardDialog } from "@/app/board/CardDialog";
 import { CreateCardFromTemplateDialog, type TemplateCreationResult } from "./CreateCardFromTemplateDialog";
+import { useCommandCenterStore } from "@/store/command-center.store";
 
 type RawCard = BoardWithContext["cards"][string];
 export type CardView = RawCard & {
@@ -71,6 +73,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const repoPath = board?.repoPath ?? null;
+  const setFocusedCard = useCommandCenterStore((state) => state.setFocusedCard);
 
   useEffect(() => {
     setBoard(initialBoard);
@@ -155,13 +158,13 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       if (!relativePath || !repoPath || typeof window === "undefined") {
         return;
       }
-  
+
       const sanitizedRoot = repoPath.replace(/\/+$/, "");
       const sanitizedRelative = relativePath.replace(/^\/+/, "");
-  
+
       const targetPath = `${sanitizedRoot}/${sanitizedRelative}`;
       const url = `obsidian://open?path=${encodeURIComponent(targetPath)}`;
-  
+
       // Important : ne PAS utiliser window.open(url)
       window.location.href = url;
     },
@@ -176,6 +179,8 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     }
     setIsReloading(true);
     setActionError(null);
+    const startedAt =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
       const params = descriptorToQuery(descriptor);
       const response = await fetch(`/api/board?${params.toString()}`, {
@@ -190,11 +195,19 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         throw new Error(reason ?? "Impossible de recharger le board");
       }
       setBoard(payload as BoardWithContext);
+      const finishedAt =
+        typeof performance !== "undefined" ? performance.now() : Date.now();
+      const duration = Math.max(
+        0,
+        Math.round(finishedAt - startedAt)
+      );
+      logToExternal("BOARD_LOAD", "DEBUG", `board reloaded in ${duration}ms`);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Erreur lors du rechargement";
       console.error("[Board] reload failed", error);
       setActionError(message);
+      logToExternal("BOARD_LOAD", "WARN", `Failed to reload board: ${message}`);
       throw error;
     } finally {
       setIsReloading(false);
@@ -232,6 +245,11 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
           error instanceof Error ? error.message : "Une erreur est survenue";
         console.error(`[Board] ${endpoint} failed`, error);
         setActionError(message);
+        logToExternal(
+          "BOARD_MUTATION",
+          "WARN",
+          `${endpoint} failed: ${message}`
+        );
         throw error;
       } finally {
         setIsMutating(false);
@@ -261,9 +279,10 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
 
   const handleOpenCard = useCallback(
     (card: CardView) => {
+      setFocusedCard(card.id);
       openCard(card, true);
     },
-    [openCard],
+    [openCard, setFocusedCard],
   );
 
   const handleDialogChange = useCallback(
@@ -293,30 +312,51 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     const targetCard = flatNodes.find((card) => card.id === requestedCardId);
     if (targetCard) {
       autoOpenCardIdRef.current = requestedCardId;
+      setFocusedCard(targetCard.id);
       openCard(targetCard, false);
     }
-  }, [requestedCardId, flatNodes, openCard]);
+  }, [requestedCardId, flatNodes, openCard, setFocusedCard]);
 
   const handleMoveCard = useCallback(
-    async (card: CardView, targetColumnId: string) => {
+    async (
+      card: CardView,
+      targetColumnId: string,
+      source: "context_menu" | "command_palette" = "context_menu"
+    ) => {
       try {
+        setFocusedCard(card.id);
+        logToExternal(
+          "BOARD_ACTION",
+          "INFO",
+          `move_card (source=${source}) id=${card.id} from=${card.columnId} to=${targetColumnId}`
+        );
         await mutateBoard("/api/cards/move", {
           cardPath: card.path,
           targetColumnId,
         });
+        logToExternal(
+          "MOVE_CARD",
+          "INFO",
+          `Move requested for ${card.id} (${card.columnId} -> ${targetColumnId}) succeeded`
+        );
         setSelectedCard((current) =>
-          current && current.id === card.id ? null : current
+          current && current.id === card.id
+            ? source === "command_palette"
+              ? { ...current, columnId: targetColumnId }
+              : null
+            : current
         );
       } catch {
         // error already handled in mutateBoard
       }
     },
-    [mutateBoard]
+    [mutateBoard, setFocusedCard]
   );
 
   const handleDeleteCard = useCallback(
     async (card: CardView) => {
       try {
+        setFocusedCard(card.id);
         await mutateBoard("/api/cards/delete", {
           cardPath: card.path,
         });
@@ -327,12 +367,18 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         // error already handled in mutateBoard
       }
     },
-    [mutateBoard]
+    [mutateBoard, setFocusedCard]
   );
 
   const openCreateDialog = useCallback((columnId?: string | null) => {
     setCreateDialogState({ open: true, columnId: columnId ?? null });
   }, []);
+  const handleCardFocus = useCallback(
+    (card: CardView) => {
+      setFocusedCard(card.id);
+    },
+    [setFocusedCard]
+  );
 
   const handleCreateCardInColumn = useCallback(
     (columnId: string) => {
@@ -431,6 +477,57 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     };
   }, [descriptor, openCreateDialog, reloadBoard]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const boardIdentifier = descriptor ? descriptorToIdentifier(descriptor) : null;
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        projectId?: string;
+        boardId?: string;
+        cardId?: string;
+        targetColumnId?: string;
+      }>).detail;
+      if (
+        !detail ||
+        !board ||
+        !detail.cardId ||
+        !detail.targetColumnId
+      ) {
+        return;
+      }
+      if (
+        detail.projectId &&
+        descriptor &&
+        detail.projectId !== descriptor.projectId
+      ) {
+        return;
+      }
+      if (detail.boardId && boardIdentifier && detail.boardId !== boardIdentifier) {
+        return;
+      }
+      const rawCard = board.cards?.[detail.cardId];
+      if (!rawCard) {
+        logToExternal(
+          "BOARD_ACTION",
+          "WARN",
+          `move_card request for unknown card ${detail.cardId}`
+        );
+        return;
+      }
+      const cardView: CardView = {
+        ...rawCard,
+        displayTitle: getCardTitle(rawCard),
+        descriptionPreview: getCardExcerpt(rawCard),
+      };
+      setFocusedCard(detail.cardId);
+      void handleMoveCard(cardView, detail.targetColumnId, "command_palette");
+    };
+    window.addEventListener("obsiflow:command-move-card-request", handler);
+    return () => {
+      window.removeEventListener("obsiflow:command-move-card-request", handler);
+    };
+  }, [board, descriptor, handleMoveCard, setFocusedCard]);
+
   return (
     <div className="flex min-h-screen flex-col">
       <BoardHeader />
@@ -448,6 +545,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         onMoveCard={handleMoveCard}
         onDeleteCard={handleDeleteCard}
         onOpenInObsidian={(card) => openCardPathInObsidian(card.path)}
+        onCardFocus={handleCardFocus}
         onColumnCreateCard={handleCreateCardInColumn}
         isBusy={isMutating || isReloading}
       />
@@ -463,7 +561,14 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         onSaved={reloadBoard}
         onOpenInObsidian={
           selectedCard?.path
-            ? () => openCardPathInObsidian(selectedCard.path)
+            ? () => {
+                logToExternal(
+                  "BOARD_ACTION",
+                  "INFO",
+                  `open_in_obsidian (source=dialog) path=${selectedCard.path} id=${selectedCard.id} column=${selectedCard.columnId}`
+                );
+                openCardPathInObsidian(selectedCard.path);
+              }
             : undefined
         }
       />

@@ -15,6 +15,7 @@ type CommandExecutionContextDefinition = {
   currentProjectId: string | null;
   currentBoardId: string | null;
   activeCardId: string | null;
+  focusedCardId: string | null;
   currentTemplateId: string | null;
   cardActionHandlers?: CardActionHandlers | null;
 };
@@ -40,6 +41,7 @@ type SearchableCardDefinition = {
   title: string;
   path?: string | null;
   columnName?: string | null;
+  columnId?: string | null;
 };
 
 type CardActionHandlers = {
