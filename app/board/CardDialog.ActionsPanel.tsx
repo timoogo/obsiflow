@@ -1,12 +1,11 @@
 import { Checkbox } from "@/components/ui/checkbox";
-import type { InteractionMode } from "./useCardKeyboardNavigation";
 
 type ActionsPanelProps = {
   disabled: boolean;
-  interactionMode: InteractionMode;
+  isInsideMode: boolean;
   showMetadata: boolean;
   metadataPreview: string;
-  onToggleMode: (mode: InteractionMode) => void;
+  onToggleMode: (isInside: boolean) => void;
   onAddChecklist: () => void;
   onAddMeetingNotes: () => void;
   onAddTextarea: () => void;
@@ -18,7 +17,7 @@ type ActionsPanelProps = {
 
 export function ActionsPanel({
   disabled,
-  interactionMode,
+  isInsideMode,
   showMetadata,
   metadataPreview,
   onToggleMode,
@@ -38,17 +37,15 @@ export function ActionsPanel({
         <div
           className="mt-3 flex items-center gap-2 rounded border bg-background/70 px-3 py-2 text-xs"
           title={
-            interactionMode === "inside-module"
+            isInsideMode
               ? "Mode inside-module actif: Tab navigue dans le module, Échap pour revenir"
               : "Mode navigation: flèches pour changer de module, Entrée pour entrer"
           }
         >
           <Checkbox
             id="mode-indicator"
-            checked={interactionMode === "inside-module"}
-            onCheckedChange={(checked) =>
-              onToggleMode(checked ? "inside-module" : "modules-list")
-            }
+            checked={isInsideMode}
+            onCheckedChange={(checked) => onToggleMode(Boolean(checked))}
           />
           <label htmlFor="mode-indicator" className="text-muted-foreground">
             Mode inside-module

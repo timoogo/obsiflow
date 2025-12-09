@@ -12,12 +12,14 @@ import {
 } from "./card-modules.logic";
 import { ActionsPanel } from "./CardDialog.ActionsPanel";
 import { ModulesPanel } from "./CardDialog.ModulesPanel";
-import { useCardKeyboardNavigation } from "./useCardKeyboardNavigation";
 import { useCardModules } from "./useCardModules";
 import { useCardSaving } from "./useCardSaving";
 import { SaveTemplateDialog } from "./SaveTemplateDialog";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 import { findChecklistNeighborIds } from "./checklist.tree";
+import { useCommandFocusController } from "@/app/shared/command-focus.controller";
+
+const CARD_DIALOG_SCOPE = "card-dialog-modules";
 
 export type CardDialogProps = {
   open: boolean;
@@ -100,38 +102,88 @@ export function CardDialog({
     setChecklistFocusRequest({ moduleId, itemId, nonce: Date.now() });
   }, []);
 
+  const moduleRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const registerModuleRef = useCallback((moduleId: string, node: HTMLDivElement | null) => {
+    if (node) {
+      moduleRefs.current.set(moduleId, node);
+    } else {
+      moduleRefs.current.delete(moduleId);
+    }
+  }, []);
+
+  const focusModuleContainer = useCallback((moduleId: string | null) => {
+    if (!moduleId) return;
+    const target = moduleRefs.current.get(moduleId);
+    target?.focus();
+  }, []);
+
+  const focusFirstInteractiveElement = useCallback((moduleId: string | null) => {
+    if (!moduleId) return false;
+    const container = moduleRefs.current.get(moduleId);
+    if (!container) return false;
+    const selector = "input, textarea, button, select, [contenteditable='true'], [tabindex]";
+    const first = container.querySelector<HTMLElement>(selector);
+    if (first) {
+      first.focus();
+      return true;
+    }
+    return false;
+  }, []);
+
   const {
-    selectedModuleId,
-    interactionMode,
-    setSelectedModuleId,
-    setInteractionMode,
-    registerModuleRef,
-    focusModuleContainer,
-    focusFirstInteractiveElement,
-    handleModuleKeyDown,
-    handleModuleKeyDownCapture,
-    handleModuleClick,
-    handleModuleFocus,
-  } = useCardKeyboardNavigation({
-    modules,
-    onRemoveModule: baseRemoveModule,
-    onMoveModule: baseMoveModule,
-  });
+    activeScope,
+    activeParticipantId,
+    isInsideParticipant,
+    setActiveScope,
+    setActiveParticipant,
+    enterInside,
+    exitInside,
+  } = useCommandFocusController();
+
+  const isCardScopeActive = activeScope === CARD_DIALOG_SCOPE;
+  const selectedModuleId = isCardScopeActive ? activeParticipantId : null;
+  const isInsideMode = isCardScopeActive && isInsideParticipant;
+
+  const handleModuleClick = useCallback(
+    (moduleId: string) => {
+      if (!isCardScopeActive) {
+        setActiveScope(CARD_DIALOG_SCOPE);
+      }
+      setActiveParticipant(CARD_DIALOG_SCOPE, moduleId);
+      exitInside();
+    },
+    [exitInside, isCardScopeActive, setActiveParticipant, setActiveScope],
+  );
+
+  const handleModuleFocus = useCallback(
+    (moduleId: string) => {
+      if (!isCardScopeActive) {
+        setActiveScope(CARD_DIALOG_SCOPE);
+      }
+      if (selectedModuleId !== moduleId) {
+        setActiveParticipant(CARD_DIALOG_SCOPE, moduleId);
+      }
+    },
+    [isCardScopeActive, selectedModuleId, setActiveParticipant, setActiveScope],
+  );
 
   const removeModule = useCallback(
     (moduleId: string) => {
       const result = baseRemoveModule(moduleId);
       if (result.removed && selectedModuleId === moduleId) {
-        setSelectedModuleId(result.fallbackSelectedId);
-        setInteractionMode("modules-list");
+        exitInside();
+        setActiveScope(CARD_DIALOG_SCOPE);
+        setActiveParticipant(CARD_DIALOG_SCOPE, result.fallbackSelectedId);
       }
     },
     [
       baseRemoveModule,
+      exitInside,
       selectedModuleId,
-      setInteractionMode,
-      setSelectedModuleId,
-    ]
+      setActiveParticipant,
+      setActiveScope,
+    ],
   );
 
   const handleModuleSectionChange = (moduleId: string, newSection: string) => {
@@ -147,34 +199,38 @@ export function CardDialog({
   const addChecklistModule = useCallback(() => {
     const newId = handleAddChecklistModule();
     if (newId) {
-      setSelectedModuleId(newId);
-      setInteractionMode("modules-list");
+      exitInside();
+      setActiveScope(CARD_DIALOG_SCOPE);
+      setActiveParticipant(CARD_DIALOG_SCOPE, newId);
     }
-  }, [handleAddChecklistModule, setInteractionMode, setSelectedModuleId]);
+  }, [exitInside, handleAddChecklistModule, setActiveParticipant, setActiveScope]);
 
   const addTextareaModule = useCallback(() => {
     const newId = handleAddTextareaModule();
     if (newId) {
-      setSelectedModuleId(newId);
-      setInteractionMode("modules-list");
+      exitInside();
+      setActiveScope(CARD_DIALOG_SCOPE);
+      setActiveParticipant(CARD_DIALOG_SCOPE, newId);
     }
-  }, [handleAddTextareaModule, setInteractionMode, setSelectedModuleId]);
+  }, [exitInside, handleAddTextareaModule, setActiveParticipant, setActiveScope]);
 
   const addFileContextModule = useCallback(() => {
     const newId = handleAddFileContextModule();
     if (newId) {
-      setSelectedModuleId(newId);
-      setInteractionMode("modules-list");
+      exitInside();
+      setActiveScope(CARD_DIALOG_SCOPE);
+      setActiveParticipant(CARD_DIALOG_SCOPE, newId);
     }
-  }, [handleAddFileContextModule, setInteractionMode, setSelectedModuleId]);
+  }, [exitInside, handleAddFileContextModule, setActiveParticipant, setActiveScope]);
 
   const addMeetingNotesModule = useCallback(() => {
     const newId = handleAddMeetingNotesModule();
     if (newId) {
-      setSelectedModuleId(newId);
-      setInteractionMode("modules-list");
+      exitInside();
+      setActiveScope(CARD_DIALOG_SCOPE);
+      setActiveParticipant(CARD_DIALOG_SCOPE, newId);
     }
-  }, [handleAddMeetingNotesModule, setInteractionMode, setSelectedModuleId]);
+  }, [exitInside, handleAddMeetingNotesModule, setActiveParticipant, setActiveScope]);
 
   const {
     disabled,
@@ -243,13 +299,40 @@ export function CardDialog({
       ? sanitizeModules(parseModulesFromCard(card))
       : [];
     setModules(parsedModules);
-    setSelectedModuleId(parsedModules[0]?.id ?? null);
-    setInteractionMode("modules-list");
+    setActiveScope(CARD_DIALOG_SCOPE);
+    setActiveParticipant(CARD_DIALOG_SCOPE, parsedModules[0]?.id ?? null);
+    exitInside();
     setError(null);
     setShowMetadata(false);
     setActiveChecklistItem(null);
     setChecklistFocusRequest(null);
-  }, [card, setError, setInteractionMode, setModules, setSelectedModuleId]);
+  }, [
+    card,
+    exitInside,
+    setActiveParticipant,
+    setActiveScope,
+    setError,
+    setModules,
+  ]);
+
+  useEffect(() => {
+    if (open) {
+      if (activeScope !== CARD_DIALOG_SCOPE) {
+        setActiveScope(CARD_DIALOG_SCOPE);
+      }
+      return;
+    }
+    if (activeScope === CARD_DIALOG_SCOPE) {
+      exitInside();
+      setActiveParticipant(CARD_DIALOG_SCOPE, null);
+    }
+  }, [
+    activeScope,
+    exitInside,
+    open,
+    setActiveParticipant,
+    setActiveScope,
+  ]);
 
   useEffect(() => {
     if (!activeChecklistItem) return;
@@ -266,9 +349,14 @@ export function CardDialog({
     (targetId: string) => {
       const result = baseHandleModuleDrop(targetId);
       if (result.moved && result.sourceId) {
-        setSelectedModuleId(result.sourceId);
+        setActiveScope(CARD_DIALOG_SCOPE);
+        setActiveParticipant(CARD_DIALOG_SCOPE, result.sourceId);
         requestAnimationFrame(() => {
-          if (!focusFirstInteractiveElement(result.sourceId)) {
+          if (isInsideMode) {
+            if (!enterInside(result.sourceId)) {
+              focusFirstInteractiveElement(result.sourceId);
+            }
+          } else if (!focusFirstInteractiveElement(result.sourceId)) {
             focusModuleContainer(result.sourceId);
           }
         });
@@ -276,10 +364,13 @@ export function CardDialog({
     },
     [
       baseHandleModuleDrop,
+      enterInside,
       focusFirstInteractiveElement,
       focusModuleContainer,
-      setSelectedModuleId,
-    ]
+      isInsideMode,
+      setActiveParticipant,
+      setActiveScope,
+    ],
   );
 
   useEffect(() => {
@@ -336,17 +427,18 @@ export function CardDialog({
         onOpenInObsidian();
       },
 
-      isInsideModule: interactionMode === "inside-module",
+      isInsideModule: isInsideMode,
       isMetadataVisible: showMetadata,
 
-      // À adapter si tu as déjà une fonction dédiée
       toggleInsideModule: () => {
-        // Exemple : si tu as un setInteractionMode dans ton composant,
-        // remplace ce bloc par ton vrai toggle.
-        // setInteractionMode((prev) =>
-        //   prev === "inside-module" ? "list" : "inside-module"
-        // );
-        console.warn("[CardDialog] toggleInsideModule non implémenté");
+        if (!selectedModuleId) return;
+        setActiveScope(CARD_DIALOG_SCOPE);
+        if (isInsideMode) {
+          exitInside();
+          focusModuleContainer(selectedModuleId);
+        } else if (!enterInside(selectedModuleId)) {
+          focusFirstInteractiveElement(selectedModuleId);
+        }
       },
 
       addChecklist: addChecklistModule,
@@ -390,7 +482,7 @@ export function CardDialog({
     handleChecklistCommandInsertChild,
     handleChecklistCommandRemove,
     openSaveTemplateDialog,
-    interactionMode,
+    isInsideMode,
     open,
     projectId,
     onOpenInObsidian,
@@ -398,6 +490,12 @@ export function CardDialog({
     setCommandBoardContext,
     setCommandCardContext,
     showMetadata,
+    selectedModuleId,
+    exitInside,
+    setActiveScope,
+    focusModuleContainer,
+    enterInside,
+    focusFirstInteractiveElement,
   ]);
 
   return (
@@ -483,13 +581,14 @@ export function CardDialog({
                 <ModulesPanel
                   modules={modules}
                   selectedModuleId={selectedModuleId}
-                  interactionMode={interactionMode}
+                  isInsideMode={isInsideMode}
+                  commandScopeId={CARD_DIALOG_SCOPE}
                   disabled={disabled}
                   registerModuleRef={registerModuleRef}
+                  focusModuleContainer={focusModuleContainer}
+                  focusFirstInteractiveElement={focusFirstInteractiveElement}
                   onModuleClick={handleModuleClick}
                   onModuleFocus={handleModuleFocus}
-                  onModuleKeyDown={handleModuleKeyDown}
-                  onModuleKeyDownCapture={handleModuleKeyDownCapture}
                   onModuleDragStart={handleModuleDragStart}
                   onModuleDragOver={handleModuleDragOver}
                   onModuleDrop={handleModuleDrop}
@@ -523,15 +622,19 @@ export function CardDialog({
 
                 <ActionsPanel
                   disabled={disabled}
-                  interactionMode={interactionMode}
+                  isInsideMode={isInsideMode}
                   showMetadata={showMetadata}
                   onToggleMetadata={() => setShowMetadata((prev) => !prev)}
-                  onToggleMode={(nextMode) => {
-                    setInteractionMode(nextMode);
-                    if (nextMode === "modules-list") {
+                  onToggleMode={(nextInside) => {
+                    if (!selectedModuleId) return;
+                    setActiveScope(CARD_DIALOG_SCOPE);
+                    if (nextInside) {
+                      if (!enterInside(selectedModuleId)) {
+                        focusFirstInteractiveElement(selectedModuleId);
+                      }
+                    } else {
+                      exitInside();
                       focusModuleContainer(selectedModuleId);
-                    } else if (selectedModuleId) {
-                      focusFirstInteractiveElement(selectedModuleId);
                     }
                   }}
                   onAddChecklist={addChecklistModule}

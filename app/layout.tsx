@@ -4,6 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 
 import { ThemeToggle } from "@/components/theme-toggle";
 import { CommandCenter } from "@/components/CommandCenter";
+import { AppProviders } from "./AppProviders";
 
 import "./globals.css";
 
@@ -56,13 +57,15 @@ export default function RootLayout({
         <Script id="theme-initializer" strategy="beforeInteractive">
           {themeInitializer}
         </Script>
-        <div className="pointer-events-none fixed right-4 top-4 z-50 flex items-center">
-          <div className="pointer-events-auto rounded-full border border-border/40 bg-background/90 px-2 py-1 shadow-xl backdrop-blur supports-[backdrop-filter]:backdrop-blur-md">
-            <ThemeToggle />
+        <AppProviders>
+          <div className="pointer-events-none fixed right-4 top-4 z-50 flex items-center">
+            <div className="pointer-events-auto rounded-full border border-border/40 bg-background/90 px-2 py-1 shadow-xl backdrop-blur supports-[backdrop-filter]:backdrop-blur-md">
+              <ThemeToggle />
+            </div>
           </div>
-        </div>
-        <CommandCenter />
-        {children}
+          <CommandCenter />
+          {children}
+        </AppProviders>
       </body>
     </html>
   );

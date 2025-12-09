@@ -1,3 +1,5 @@
+"use client";
+
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ChevronDownIcon,
@@ -5,7 +7,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, JSX, KeyboardEvent } from "react";
 import type {
   ChecklistItem,
@@ -14,11 +16,15 @@ import type {
   Module,
 } from "./card-modules.logic";
 import { MODULE_TYPE_LABELS } from "./card-modules.logic";
-import type { InteractionMode } from "./useCardKeyboardNavigation";
+import { flattenModules } from "./card-modules.tree";
 import {
   findChecklistNeighborIds,
   findChecklistPath,
 } from "./checklist.tree";
+import {
+  useCommandFocusParticipant,
+  type CommandFocusInsideHandlers,
+} from "@/app/shared/command-focus.controller";
 
 type ChecklistHandlers = {
   onAddRootItem: (moduleId: string) => string | null;
@@ -40,19 +46,14 @@ type FileContextHandlers = {
 type ModulesPanelProps = {
   modules: Module[];
   selectedModuleId: string | null;
-  interactionMode: InteractionMode;
+  isInsideMode: boolean;
+  commandScopeId: string;
   disabled: boolean;
   registerModuleRef: (moduleId: string, node: HTMLDivElement | null) => void;
+  focusModuleContainer: (moduleId: string | null) => void;
+  focusFirstInteractiveElement: (moduleId: string | null) => boolean;
   onModuleClick: (moduleId: string) => void;
   onModuleFocus: (moduleId: string) => void;
-  onModuleKeyDown: (
-    event: KeyboardEvent<HTMLDivElement>,
-    moduleId: string
-  ) => void;
-  onModuleKeyDownCapture: (
-    event: KeyboardEvent<HTMLDivElement>,
-    moduleId: string
-  ) => void;
   onModuleDragStart: (moduleId: string) => void;
   onModuleDragOver: (
     event: DragEvent<HTMLDivElement>,
@@ -82,13 +83,14 @@ type ModulesPanelProps = {
 export function ModulesPanel({
   modules,
   selectedModuleId,
-  interactionMode,
+  isInsideMode,
+  commandScopeId,
   disabled,
   registerModuleRef,
+  focusModuleContainer,
+  focusFirstInteractiveElement,
   onModuleClick,
   onModuleFocus,
-  onModuleKeyDown,
-  onModuleKeyDownCapture,
   onModuleDragStart,
   onModuleDragOver,
   onModuleDrop,
@@ -107,6 +109,13 @@ export function ModulesPanel({
   const [collapsedItems, setCollapsedItems] = useState<Record<string, boolean>>({});
   const itemInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRef = useRef<string | null>(null);
+  const moduleOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    flattenModules(modules).forEach((entry, index) => {
+      map.set(entry.id, index);
+    });
+    return map;
+  }, [modules]);
 
   const registerItemInput = (itemId: string, node: HTMLInputElement | null) => {
     if (node) {
@@ -210,77 +219,13 @@ export function ModulesPanel({
     requestItemFocus(previous ?? next ?? null);
   };
 
-  const handleRowKeyDown = (
-    event: KeyboardEvent<HTMLDivElement>,
-    currentModule: ChecklistModule,
-    item: ChecklistItem,
-  ) => {
-    if (interactionMode !== "inside-module") {
-      return;
-    }
-    const target = event.target as HTMLElement;
-    if (target?.tagName === "BUTTON") {
-      return;
-    }
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      moveFocusByOffset(currentModule, item.id, 1);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      moveFocusByOffset(currentModule, item.id, -1);
-      return;
-    }
-    if (event.key === " " || event.code === "Space") {
-      event.preventDefault();
-      if (disabled) return;
-      checklistHandlers.onToggleItem(currentModule.id, item.id);
-      return;
-    }
-    if (disabled) {
-      return;
-    }
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      const newId = checklistHandlers.onInsertAfter(currentModule.id, item.id);
-      if (newId) {
-        requestItemFocus(newId);
-      }
-      return;
-    }
-    if (event.key === "Tab" && !event.shiftKey) {
-      event.preventDefault();
-      const moved = checklistHandlers.onIndentItem(currentModule.id, item.id);
-      if (moved) {
-        requestItemFocus(item.id);
-      }
-      return;
-    }
-    if (event.key === "Tab" && event.shiftKey) {
-      event.preventDefault();
-      const moved = checklistHandlers.onOutdentItem(currentModule.id, item.id);
-      if (moved) {
-        requestItemFocus(item.id);
-      }
-      return;
-    }
-    if (
-      (event.key === "Backspace" || event.key === "Delete") &&
-      target instanceof HTMLInputElement &&
-      target.value.trim() === ""
-    ) {
-      event.preventDefault();
-      handleItemRemoval(currentModule, item.id);
-    }
-  };
-
   const handleInputKeyDown = (
     event: KeyboardEvent<HTMLInputElement>,
     currentModule: ChecklistModule,
     item: ChecklistItem,
+    isInsideActiveModule: boolean,
   ) => {
-    if (interactionMode === "inside-module" || disabled) {
+    if (isInsideActiveModule || disabled) {
       return;
     }
     if (event.key === "Enter" && !event.shiftKey) {
@@ -339,7 +284,10 @@ export function ModulesPanel({
     }
   };
 
-  const renderChecklistItems = (moduleEntry: ChecklistModule) => {
+  const renderChecklistItems = (
+    moduleEntry: ChecklistModule,
+    isInsideActiveModule: boolean,
+  ) => {
     const { completed, total } = summarizeChecklist(moduleEntry.config.items);
     const hasItems = moduleEntry.config.items.length > 0;
 
@@ -363,7 +311,7 @@ export function ModulesPanel({
 
         {hasItems ? (
           <div className="space-y-1">
-            {renderChecklistTree(moduleEntry, moduleEntry.config.items)}
+            {renderChecklistTree(moduleEntry, moduleEntry.config.items, 0, isInsideActiveModule)}
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">Checklist vide.</p>
@@ -388,6 +336,7 @@ export function ModulesPanel({
     moduleEntry: ChecklistModule,
     items: ChecklistItem[],
     depth = 0,
+    isInsideActiveModule = false,
   ): JSX.Element[] => {
     const elements: JSX.Element[] = [];
 
@@ -396,7 +345,7 @@ export function ModulesPanel({
       const isCollapsed = hasChildren ? Boolean(collapsedItems[item.id]) : false;
 
       const isActiveRow =
-        interactionMode === "inside-module" &&
+        isInsideActiveModule &&
         activeChecklistItem?.moduleId === moduleEntry.id &&
         activeChecklistItem?.itemId === item.id;
 
@@ -406,7 +355,6 @@ export function ModulesPanel({
           className={`group flex items-center gap-2 rounded px-2 py-1 text-sm ${
             isActiveRow ? "bg-muted/60" : ""
           }`}
-          onKeyDownCapture={(event) => handleRowKeyDown(event, moduleEntry, item)}
           style={{ paddingLeft: depth * 16 }}
         >
           {hasChildren ? (
@@ -442,7 +390,9 @@ export function ModulesPanel({
             onChange={(event) =>
               checklistHandlers.onLabelChange(moduleEntry.id, item.id, event.target.value)
             }
-            onKeyDown={(event) => handleInputKeyDown(event, moduleEntry, item)}
+            onKeyDown={(event) =>
+              handleInputKeyDown(event, moduleEntry, item, isInsideActiveModule)
+            }
             onFocus={() => onChecklistItemFocus?.(moduleEntry.id, item.id)}
             disabled={disabled}
           />
@@ -470,179 +420,57 @@ export function ModulesPanel({
       );
 
       if (hasChildren && !isCollapsed) {
-        elements.push(...renderChecklistTree(moduleEntry, item.children ?? [], depth + 1));
+        elements.push(
+          ...renderChecklistTree(
+            moduleEntry,
+            item.children ?? [],
+            depth + 1,
+            isInsideActiveModule,
+          ),
+        );
       }
     });
 
     return elements;
   };
 
-  const renderFileContextLinks = (fileModule: FileContextModule) => (
-    <div className="mt-3 space-y-2">
-      {fileModule.config.files.length === 0 ? (
-        <p className="text-xs text-muted-foreground">Aucun fichier lié.</p>
-      ) : (
-        <ul className="space-y-1 text-sm">
-          {fileModule.config.files.map((file) => (
-            <li
-              key={file}
-              className="flex items-center justify-between gap-2 rounded border px-2 py-1"
-            >
-              <span className="font-mono text-xs">{file}</span>
-              <button
-                type="button"
-                className="text-xs text-muted-foreground hover:text-destructive"
-                onClick={() => fileContextHandlers.onRemoveLink(fileModule.id, file)}
-              >
-                Retirer
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <input
-          type="text"
-          className="flex-1 rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-          placeholder="@app/board/page.tsx"
-          value={fileModule.draft ?? ""}
-          onChange={(event) =>
-            fileContextHandlers.onDraftChange(fileModule.id, event.target.value)
-          }
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              fileContextHandlers.onAddLink(fileModule.id);
-            }
-          }}
-          disabled={disabled}
-        />
-        <button
-          type="button"
-          className="rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground disabled:opacity-50"
-          onClick={() => fileContextHandlers.onAddLink(fileModule.id)}
-          disabled={disabled}
-        >
-          Ajouter
-        </button>
-      </div>
-    </div>
-  );
-
   const renderModuleTree = (items: Module[], depth = 0): JSX.Element[] => {
     return items.map((moduleEntry) => (
-      <div
+      <ModuleCard
         key={moduleEntry.id}
-        className="rounded border bg-background/80 p-3 shadow-sm"
-        style={{ marginLeft: depth * 12 }}
-        id={`card-module-${moduleEntry.id}`}
-        ref={(node) => registerModuleRef(moduleEntry.id, node)}
-        tabIndex={selectedModuleId === moduleEntry.id ? 0 : -1}
-        role="option"
-        aria-selected={selectedModuleId === moduleEntry.id}
-        onClick={() => onModuleClick(moduleEntry.id)}
-        onFocus={() => onModuleFocus(moduleEntry.id)}
-        onKeyDown={(event) => onModuleKeyDown(event, moduleEntry.id)}
-        onKeyDownCapture={(event) => onModuleKeyDownCapture(event, moduleEntry.id)}
-        draggable={selectedModuleId === moduleEntry.id}
-        onDragStart={() => onModuleDragStart(moduleEntry.id)}
-        onDragOver={(event) => onModuleDragOver(event, moduleEntry.id)}
-        onDrop={(event) => {
-          event.preventDefault();
-          onModuleDrop(moduleEntry.id);
-        }}
-        onDragEnd={onModuleDragEnd}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            {moduleEntry.kind === "checklist" ? (
-              <input
-                type="text"
-                className="text-sm font-semibold bg-transparent border-b border-transparent focus:border-primary focus:outline-none"
-                defaultValue={moduleEntry.section || "Checklist"}
-                onBlur={(event) =>
-                  onModuleSectionChange(
-                    moduleEntry.id,
-                    event.target.value.trim() || "Checklist",
-                  )
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    const value = (event.target as HTMLInputElement).value;
-                    onModuleSectionChange(
-                      moduleEntry.id,
-                      value.trim() || "Checklist",
-                    );
-                    (event.target as HTMLInputElement).blur();
-                  }
-                }}
-              />
-            ) : (
-              <p className="text-sm font-semibold">{moduleEntry.section}</p>
-            )}
-            <p className="text-xs uppercase text-muted-foreground">
-              {MODULE_TYPE_LABELS[moduleEntry.kind] ?? moduleEntry.kind}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex overflow-hidden rounded border text-xs">
-              <button
-                type="button"
-                className="px-1 text-muted-foreground hover:text-primary"
-                onClick={() => onMoveModule(moduleEntry.id, -1)}
-              >
-                ↑
-              </button>
-              <div className="h-4 w-px bg-border" />
-              <button
-                type="button"
-                className="px-1 text-muted-foreground hover:text-primary"
-                onClick={() => onMoveModule(moduleEntry.id, 1)}
-              >
-                ↓
-              </button>
-            </div>
-            <button
-              type="button"
-              className="text-xs text-muted-foreground hover:text-destructive"
-              onClick={() => onRemoveModule(moduleEntry.id)}
-            >
-              Supprimer
-            </button>
-          </div>
-        </div>
-
-        {moduleEntry.kind === "checklist" && renderChecklistItems(moduleEntry)}
-
-        {moduleEntry.kind === "textarea" && (
-          <div className="mt-3">
-            <textarea
-              className="min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-              placeholder="Ajoute du contenu..."
-              value={moduleEntry.config.content}
-              onChange={(event) =>
-                onTextareaChange(moduleEntry.id, event.target.value)
-              }
-              disabled={disabled}
-            />
-          </div>
-        )}
-
-        {moduleEntry.kind === "fileContext" && renderFileContextLinks(moduleEntry)}
-
-        {moduleEntry.kind === "notesGroup" && moduleEntry.children?.length > 0 && (
-          <div className="mt-3 space-y-3 border-l pl-3">
-            {renderModuleTree(moduleEntry.children, depth + 1)}
-          </div>
-        )}
-      </div>
+        moduleEntry={moduleEntry}
+        depth={depth}
+        order={moduleOrderMap.get(moduleEntry.id) ?? 0}
+        scopeId={commandScopeId}
+        disabled={disabled}
+        registerModuleRef={registerModuleRef}
+        focusModuleContainer={focusModuleContainer}
+        focusFirstInteractiveElement={focusFirstInteractiveElement}
+        onModuleClick={onModuleClick}
+        onModuleFocus={onModuleFocus}
+        onModuleDragStart={onModuleDragStart}
+        onModuleDragOver={onModuleDragOver}
+        onModuleDrop={onModuleDrop}
+        onModuleDragEnd={onModuleDragEnd}
+        onMoveModule={onMoveModule}
+        onRemoveModule={onRemoveModule}
+        onTextareaChange={onTextareaChange}
+        checklistHandlers={checklistHandlers}
+        fileContextHandlers={fileContextHandlers}
+        onModuleSectionChange={onModuleSectionChange}
+        onChecklistItemFocus={onChecklistItemFocus}
+        handleItemRemoval={handleItemRemoval}
+        renderChecklistItems={renderChecklistItems}
+        renderChildren={(children) => renderModuleTree(children, depth + 1)}
+        activeChecklistItem={activeChecklistItem}
+        requestItemFocus={requestItemFocus}
+        moveFocusByOffset={moveFocusByOffset}
+      />
     ));
   };
 
   return (
-    <section className="flex-1 space-y-4">
+    <section className="flex-1 space-y-4" data-command-scope={commandScopeId}>
       <div>
         <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
           Modules
@@ -653,7 +481,7 @@ export function ModulesPanel({
           aria-activedescendant={
             selectedModuleId ? `card-module-${selectedModuleId}` : undefined
           }
-          data-mode={interactionMode}
+          data-mode={isInsideMode ? "inside-module" : "modules-list"}
         >
           {modules.length === 0 ? (
             <p className="text-sm text-muted-foreground">
@@ -700,4 +528,352 @@ function collectAncestorIds(items: ChecklistItem[], path: number[]) {
     currentItems = current.children ?? [];
   }
   return ids;
+}
+
+type ModuleCardProps = {
+  moduleEntry: Module;
+  depth: number;
+  order: number;
+  scopeId: string;
+  disabled: boolean;
+  registerModuleRef: (moduleId: string, node: HTMLDivElement | null) => void;
+  focusModuleContainer: (moduleId: string | null) => void;
+  focusFirstInteractiveElement: (moduleId: string | null) => boolean;
+  onModuleClick: (moduleId: string) => void;
+  onModuleFocus: (moduleId: string) => void;
+  onModuleDragStart: (moduleId: string) => void;
+  onModuleDragOver: (event: DragEvent<HTMLDivElement>, moduleId: string) => void;
+  onModuleDrop: (moduleId: string) => void;
+  onModuleDragEnd: () => void;
+  onMoveModule: (moduleId: string, direction: -1 | 1) => void;
+  onRemoveModule: (moduleId: string) => void;
+  onTextareaChange: (moduleId: string, value: string) => void;
+  checklistHandlers: ChecklistHandlers;
+  fileContextHandlers: FileContextHandlers;
+  onModuleSectionChange: (moduleId: string, section: string) => void;
+  onChecklistItemFocus?: (moduleId: string, itemId: string) => void;
+  handleItemRemoval: (module: ChecklistModule, itemId: string) => void;
+  renderChecklistItems: (moduleEntry: ChecklistModule, isInsideActiveModule: boolean) => JSX.Element;
+  renderChildren: (children: Module[]) => JSX.Element[];
+  activeChecklistItem?: {
+    moduleId: string;
+    itemId: string;
+  } | null;
+  requestItemFocus: (itemId: string | null) => void;
+  moveFocusByOffset: (module: ChecklistModule, currentId: string, offset: number) => void;
+};
+
+function ModuleCard({
+  moduleEntry,
+  depth,
+  order,
+  scopeId,
+  disabled,
+  registerModuleRef,
+  focusModuleContainer,
+  focusFirstInteractiveElement,
+  onModuleClick,
+  onModuleFocus,
+  onModuleDragStart,
+  onModuleDragOver,
+  onModuleDrop,
+  onModuleDragEnd,
+  onMoveModule,
+  onRemoveModule,
+  onTextareaChange,
+  checklistHandlers,
+  fileContextHandlers,
+  onModuleSectionChange,
+  onChecklistItemFocus,
+  handleItemRemoval,
+  renderChecklistItems,
+  renderChildren,
+  activeChecklistItem,
+  requestItemFocus,
+  moveFocusByOffset,
+}: ModuleCardProps) {
+  const insideHandlers = useChecklistInsideHandlers({
+    moduleEntry,
+    disabled,
+    activeChecklistItem,
+    checklistHandlers,
+    moveFocusByOffset,
+    handleItemRemoval,
+    requestItemFocus,
+  });
+
+  const participantHandlers = useMemo(
+    () => ({
+      onEnterInside: () => focusFirstInteractiveElement(moduleEntry.id),
+      onExitInside: () => {
+        focusModuleContainer(moduleEntry.id);
+      },
+      onRemove: () => onRemoveModule(moduleEntry.id),
+      insideHandlers,
+    }),
+    [
+      focusFirstInteractiveElement,
+      focusModuleContainer,
+      insideHandlers,
+      moduleEntry.id,
+      onRemoveModule,
+    ],
+  );
+
+  const participantConfig = useMemo(
+    () => ({
+      id: moduleEntry.id,
+      order,
+      type: moduleEntry.kind,
+      handlers: participantHandlers,
+    }),
+    [moduleEntry.id, moduleEntry.kind, order, participantHandlers],
+  );
+
+  const { isActive, isInside } = useCommandFocusParticipant(scopeId, participantConfig);
+
+  return (
+    <div
+      className="rounded border bg-background/80 p-3 shadow-sm"
+      style={{ marginLeft: depth * 12 }}
+      id={`card-module-${moduleEntry.id}`}
+      ref={(node) => registerModuleRef(moduleEntry.id, node)}
+      tabIndex={isActive ? 0 : -1}
+      role="option"
+      aria-selected={isActive}
+      onClick={() => onModuleClick(moduleEntry.id)}
+      onFocus={() => onModuleFocus(moduleEntry.id)}
+      draggable={isActive}
+      onDragStart={() => onModuleDragStart(moduleEntry.id)}
+      onDragOver={(event) => onModuleDragOver(event, moduleEntry.id)}
+      onDrop={(event) => {
+        event.preventDefault();
+        onModuleDrop(moduleEntry.id);
+      }}
+      onDragEnd={onModuleDragEnd}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          {moduleEntry.kind === "checklist" ? (
+            <input
+              type="text"
+              className="text-sm font-semibold bg-transparent border-b border-transparent focus:border-primary focus:outline-none"
+              defaultValue={moduleEntry.section || "Checklist"}
+              onBlur={(event) =>
+                onModuleSectionChange(
+                  moduleEntry.id,
+                  event.target.value.trim() || "Checklist",
+                )
+              }
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  const value = (event.target as HTMLInputElement).value;
+                  onModuleSectionChange(moduleEntry.id, value.trim() || "Checklist");
+                  (event.target as HTMLInputElement).blur();
+                }
+              }}
+              disabled={disabled}
+            />
+          ) : (
+            <p className="text-sm font-semibold">{moduleEntry.section}</p>
+          )}
+          <p className="text-xs uppercase text-muted-foreground">
+            {MODULE_TYPE_LABELS[moduleEntry.kind] ?? moduleEntry.kind}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="flex overflow-hidden rounded border text-xs">
+            <button
+              type="button"
+              className="px-1 text-muted-foreground hover:text-primary"
+              onClick={() => onMoveModule(moduleEntry.id, -1)}
+            >
+              ↑
+            </button>
+            <div className="h-4 w-px bg-border" />
+            <button
+              type="button"
+              className="px-1 text-muted-foreground hover:text-primary"
+              onClick={() => onMoveModule(moduleEntry.id, 1)}
+            >
+              ↓
+            </button>
+          </div>
+          <button
+            type="button"
+            className="text-xs text-muted-foreground hover:text-destructive"
+            onClick={() => onRemoveModule(moduleEntry.id)}
+          >
+            Supprimer
+          </button>
+        </div>
+      </div>
+
+      {moduleEntry.kind === "checklist" &&
+        renderChecklistItems(moduleEntry as ChecklistModule, isInside)}
+
+      {moduleEntry.kind === "textarea" && (
+        <div className="mt-3">
+          <textarea
+            className="min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            placeholder="Ajoute du contenu..."
+            value={moduleEntry.config.content}
+            onChange={(event) => onTextareaChange(moduleEntry.id, event.target.value)}
+            disabled={disabled}
+          />
+        </div>
+      )}
+
+      {moduleEntry.kind === "fileContext" && (
+        <div className="mt-3 space-y-2">
+          {moduleEntry.config.files.length === 0 ? (
+            <p className="text-xs text-muted-foreground">Aucun fichier lié.</p>
+          ) : (
+            <ul className="space-y-1 text-sm">
+              {moduleEntry.config.files.map((file) => (
+                <li
+                  key={file}
+                  className="flex items-center justify-between gap-2 rounded border px-2 py-1"
+                >
+                  <span className="font-mono text-xs">{file}</span>
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground hover:text-destructive"
+                    onClick={() => fileContextHandlers.onRemoveLink(moduleEntry.id, file)}
+                  >
+                    Retirer
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              className="flex-1 rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              placeholder="@app/board/page.tsx"
+              value={(moduleEntry as FileContextModule).draft ?? ""}
+              onChange={(event) =>
+                fileContextHandlers.onDraftChange(moduleEntry.id, event.target.value)
+              }
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  fileContextHandlers.onAddLink(moduleEntry.id);
+                }
+              }}
+              disabled={disabled}
+            />
+            <button
+              type="button"
+              className="rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground disabled:opacity-50"
+              onClick={() => fileContextHandlers.onAddLink(moduleEntry.id)}
+              disabled={disabled}
+            >
+              Ajouter
+            </button>
+          </div>
+        </div>
+      )}
+
+      {moduleEntry.kind === "notesGroup" && moduleEntry.children?.length > 0 && (
+        <div className="mt-3 space-y-3 border-l pl-3">
+          {renderChildren(moduleEntry.children)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function useChecklistInsideHandlers({
+  moduleEntry,
+  disabled,
+  activeChecklistItem,
+  checklistHandlers,
+  moveFocusByOffset,
+  handleItemRemoval,
+  requestItemFocus,
+}: {
+  moduleEntry: Module;
+  disabled: boolean;
+  activeChecklistItem?: {
+    moduleId: string;
+    itemId: string;
+  } | null;
+  checklistHandlers: ChecklistHandlers;
+  moveFocusByOffset: (module: ChecklistModule, currentId: string, offset: number) => void;
+  handleItemRemoval: (module: ChecklistModule, itemId: string) => void;
+  requestItemFocus: (itemId: string | null) => void;
+}): CommandFocusInsideHandlers | undefined {
+  return useMemo(() => {
+    if (moduleEntry.kind !== "checklist") {
+      return undefined;
+    }
+    const checklistModule = moduleEntry as ChecklistModule;
+    const isTargetModule = activeChecklistItem?.moduleId === moduleEntry.id;
+    if (!isTargetModule) {
+      return undefined;
+    }
+    const currentItemId = activeChecklistItem.itemId;
+    return {
+      "move-up": () => {
+        moveFocusByOffset(checklistModule, currentItemId, -1);
+        return true;
+      },
+      "move-down": () => {
+        moveFocusByOffset(checklistModule, currentItemId, 1);
+        return true;
+      },
+      toggle: () => {
+        if (disabled) return false;
+        checklistHandlers.onToggleItem(checklistModule.id, currentItemId);
+        return true;
+      },
+      "insert-after": () => {
+        if (disabled) return false;
+        const newId = checklistHandlers.onInsertAfter(checklistModule.id, currentItemId);
+        if (newId) {
+          requestItemFocus(newId);
+        }
+        return Boolean(newId);
+      },
+      indent: () => {
+        if (disabled) return false;
+        const moved = checklistHandlers.onIndentItem(checklistModule.id, currentItemId);
+        if (moved) {
+          requestItemFocus(currentItemId);
+        }
+        return moved;
+      },
+      outdent: () => {
+        if (disabled) return false;
+        const moved = checklistHandlers.onOutdentItem(checklistModule.id, currentItemId);
+        if (moved) {
+          requestItemFocus(currentItemId);
+        }
+        return moved;
+      },
+      remove: (event) => {
+        const target = event?.target;
+        if (!(target instanceof HTMLInputElement)) {
+          return false;
+        }
+        if (target.value.trim() !== "") {
+          return false;
+        }
+        handleItemRemoval(checklistModule, currentItemId);
+        return true;
+      },
+    };
+  }, [
+    activeChecklistItem,
+    checklistHandlers,
+    disabled,
+    handleItemRemoval,
+    moduleEntry,
+    moveFocusByOffset,
+    requestItemFocus,
+  ]);
 }
