@@ -16,7 +16,7 @@ import { logToExternal } from "@/lib/logging/external-logger";
 
 type CardView = BoardDTO["cards"][string] & {
   displayTitle: string;
-  descriptionPreview: string;
+  previewText: string;
 };
 type ColumnView = BoardDTO["columns"][string] & {
   label: string;
@@ -79,9 +79,9 @@ function BoardCard({
           }}
         >
           <p className="font-medium leading-tight">{card.displayTitle}</p>
-          {card.descriptionPreview && (
+          {card.previewText && (
             <p className="mt-2 text-xs text-muted-foreground">
-              {card.descriptionPreview}
+              {card.previewText}
             </p>
           )}
         </article>

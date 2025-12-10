@@ -10,11 +10,13 @@ import BoardColumns from "./BoardColumns";
 import { CardDialog } from "@/app/board/CardDialog";
 import { CreateCardFromTemplateDialog, type TemplateCreationResult } from "./CreateCardFromTemplateDialog";
 import { useCommandCenterStore } from "@/store/command-center.store";
+import { parseModulesFromCard } from "@/app/board/card-modules.logic";
+import { getCardPreviewFromModules } from "@/lib/card/card-preview";
 
 type RawCard = BoardWithContext["cards"][string];
 export type CardView = RawCard & {
   displayTitle: string;
-  descriptionPreview: string;
+  previewText: string;
 };
 type ColumnView = BoardWithContext["columns"][string] & {
   label: string;
@@ -48,13 +50,9 @@ function getCardTitle(card: RawCard): string {
   return firstBodyLine || card.id;
 }
 
-function getCardExcerpt(card: RawCard): string {
-  if (!card.content) return "";
-  const lines = card.content
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return lines.slice(1, 4).join(" ");
+function getCardPreview(card: RawCard): string {
+  const modules = parseModulesFromCard(card);
+  return getCardPreviewFromModules(modules);
 }
 
 export default function BoardShell({ initialBoard, requestedCardId }: BoardShellProps) {
@@ -125,7 +123,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
             .map((card) => ({
               ...card,
               displayTitle: getCardTitle(card),
-              descriptionPreview: getCardExcerpt(card),
+              previewText: getCardPreview(card),
             })) ?? [];
 
         const label =
@@ -149,7 +147,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     return Object.values(board.cards ?? {}).map((card) => ({
       ...card,
       displayTitle: getCardTitle(card),
-      descriptionPreview: getCardExcerpt(card),
+      previewText: getCardPreview(card),
     }));
   }, [board]);
 
@@ -517,7 +515,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       const cardView: CardView = {
         ...rawCard,
         displayTitle: getCardTitle(rawCard),
-        descriptionPreview: getCardExcerpt(rawCard),
+        previewText: getCardPreview(rawCard),
       };
       setFocusedCard(detail.cardId);
       void handleMoveCard(cardView, detail.targetColumnId, "command_palette");
