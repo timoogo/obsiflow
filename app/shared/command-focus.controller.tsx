@@ -35,6 +35,21 @@ export type CommandFocusInsideHandlers = Partial<
   Record<CommandFocusInsideCommand, CommandFocusInsideHandler>
 >;
 
+export type CommandFocusInsideModulesState = {
+  currentModuleId: string | null;
+  isStructureMode: boolean;
+};
+
+export type CommandFocusInsideModulesController = {
+  getState: () => CommandFocusInsideModulesState;
+  toggleStructureMode: () => CommandFocusInsideModulesState;
+  selectNextModule: () => boolean;
+  selectPreviousModule: () => boolean;
+  swapWithNext: () => boolean;
+  swapWithPrevious: () => boolean;
+  focusCurrentModule: () => boolean;
+};
+
 type CommandFocusParticipantHandlers = {
   onEnterInside?: () => boolean | void;
   onExitInside?: () => void;
@@ -82,6 +97,10 @@ type CommandFocusControllerContextValue = {
     participantId: string,
     config: Partial<CommandFocusParticipantConfig>
   ) => void;
+  setInsideModulesController: (
+    scopeId: CommandFocusScopeId,
+    controller: CommandFocusInsideModulesController | null
+  ) => void;
 };
 
 const CommandFocusControllerContext =
@@ -106,6 +125,16 @@ export function CommandFocusControllerProvider({
   useEffect(() => {
     participantsRef.current = participantsByScope;
   }, [participantsByScope]);
+  const insideModulesControllersRef = useRef<
+    Map<CommandFocusScopeId, CommandFocusInsideModulesController>
+  >(new Map());
+  const isMacPlatform = useMemo(() => {
+    if (typeof navigator === "undefined") {
+      return false;
+    }
+    const platform = navigator.userAgentData?.platform ?? navigator.platform ?? "";
+    return /mac|iphone|ipad|ipod/i.test(platform);
+  }, []);
 
   const getSortedParticipants = useCallback(
     (scopeId: CommandFocusScopeId): ParticipantRecord[] => {
@@ -206,6 +235,20 @@ export function CommandFocusControllerProvider({
         next.set(scopeId, updatedScope);
         return next;
       });
+    },
+    []
+  );
+
+  const setInsideModulesController = useCallback(
+    (
+      scopeId: CommandFocusScopeId,
+      controller: CommandFocusInsideModulesController | null
+    ) => {
+      if (!controller) {
+        insideModulesControllersRef.current.delete(scopeId);
+        return;
+      }
+      insideModulesControllersRef.current.set(scopeId, controller);
     },
     []
   );
@@ -371,112 +414,214 @@ export function CommandFocusControllerProvider({
       if (!activeScope) {
         return;
       }
-      if (event.defaultPrevented) {
-        return;
-      }
-      if (event.altKey || event.metaKey || event.ctrlKey) {
-        return;
-      }
-      const eventTarget = event.target;
-      if (
-        !(eventTarget instanceof HTMLElement) ||
-        !eventTarget.closest(`[data-command-scope="${activeScope}"]`)
-      ) {
-        return;
-      }
-      if (!isInsideParticipant) {
-        if (event.key === "ArrowDown") {
-          console.log(
-            "[CommandFocus] keyDown: ArrowDown (selectNeighbor down)"
+      console.groupCollapsed("[CommandFocus] handleKeyDown", {
+        key: event.key,
+        scopeId: activeScope,
+        defaultPrevented: event.defaultPrevented,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        target: event.target,
+      });
+      try {
+        const insideModulesController =
+          insideModulesControllersRef.current.get(activeScope) ?? null;
+        const structureState = insideModulesController?.getState();
+        const previousStructureMode =
+          structureState?.isStructureMode ?? false;
+        const normalizedKey =
+          typeof event.key === "string" ? event.key.toLowerCase() : "";
+        const eventTarget = event.target;
+        const isTargetInScope =
+          eventTarget instanceof HTMLElement &&
+          Boolean(
+            eventTarget.closest(`[data-command-scope="${activeScope}"]`)
           );
-          const handled = selectNeighbor(1);
-          if (handled) {
+
+        const macShortcut = event.metaKey;
+        const ctrlShortcut = !isMacPlatform && event.ctrlKey;
+        if (
+          insideModulesController &&
+          normalizedKey === "ù" &&
+          (macShortcut || ctrlShortcut)
+        ) {
+          const comboLabel = macShortcut ? "Cmd+ù" : "Ctrl+ù";
+          console.log(`[CommandFocus] keyDown: ${comboLabel} (toggle structure mode)`, {
+            scopeId: activeScope,
+          });
+          event.preventDefault();
+          const nextState = insideModulesController.toggleStructureMode();
+          console.log("[CommandFocus] structure mode state", {
+            scopeId: activeScope,
+            previousMode: previousStructureMode,
+            nextMode: nextState.isStructureMode,
+            currentModuleId: nextState.currentModuleId,
+          });
+          if (nextState.isStructureMode) {
+            exitInside();
+          } else {
+            const entered = enterInside(nextState.currentModuleId ?? undefined);
+            if (!entered) {
+              insideModulesController.focusCurrentModule();
+            }
+          }
+          return;
+        }
+
+        const isStructureModeActive =
+          Boolean(structureState?.isStructureMode) && Boolean(insideModulesController);
+
+        if (isStructureModeActive && insideModulesController) {
+          const hasStructureModifier = event.ctrlKey || event.metaKey;
+          if (!hasStructureModifier) {
+            return;
+          }
+          const consumeStructureEvent = (reason: string) => {
+            console.log("[CommandFocus] structure-mode event", reason, {
+              currentModuleId: structureState?.currentModuleId,
+            });
+            event.preventDefault();
+            const maybeNative = event as KeyboardEvent;
+            if (typeof maybeNative.stopImmediatePropagation === "function") {
+              maybeNative.stopImmediatePropagation();
+            } else if ("stopPropagation" in event) {
+              event.stopPropagation();
+            }
+          };
+          if (event.key === "ArrowDown") {
+            if (event.shiftKey) {
+              consumeStructureEvent("swap next");
+              insideModulesController.swapWithNext();
+            } else {
+              consumeStructureEvent("select next");
+              insideModulesController.selectNextModule();
+            }
+            return;
+          }
+          if (event.key === "ArrowUp") {
+            if (event.shiftKey) {
+              consumeStructureEvent("swap previous");
+              insideModulesController.swapWithPrevious();
+            } else {
+              consumeStructureEvent("select previous");
+              insideModulesController.selectPreviousModule();
+            }
+            return;
+          }
+        }
+
+        if (!isTargetInScope) {
+          console.log("[CommandFocus] Event target outside scope, ignore.");
+          return;
+        }
+
+        if (event.defaultPrevented) {
+          console.log("[CommandFocus] Event already prevented, abort.");
+          return;
+        }
+
+        if (event.altKey || event.metaKey || event.ctrlKey) {
+          console.log("[CommandFocus] Modifier pressed, ignore.");
+          return;
+        }
+
+        if (!isInsideParticipant) {
+          if (event.key === "ArrowDown") {
+            console.log(
+              "[CommandFocus] keyDown: ArrowDown (selectNeighbor down)"
+            );
+            const handled = selectNeighbor(1);
+            if (handled) {
+              event.preventDefault();
+            }
+            return;
+          }
+          if (event.key === "ArrowUp") {
+            console.log("[CommandFocus] keyDown: ArrowUp (selectNeighbor up)");
+            const handled = selectNeighbor(-1);
+            if (handled) {
+              event.preventDefault();
+            }
+            return;
+          }
+          if (event.key === "Enter" || event.key === " ") {
+            console.log("[CommandFocus] keyDown: Enter/Space (enterInside)");
+            const entered = enterInside();
+            if (entered) {
+              event.preventDefault();
+            }
+            return;
+          }
+          if (event.key === "Delete") {
+            console.log("[CommandFocus] keyDown: Delete (remove participant)");
+            const participant = getParticipant(activeScope, activeParticipantId);
+            if (participant?.handlers?.onRemove) {
+              participant.handlers.onRemove();
+              event.preventDefault();
+            }
+          }
+          return;
+        }
+
+        if (event.key === "Escape") {
+          console.log("[CommandFocus] keyDown: Escape (exitInside)");
+          const exited = exitInside();
+          if (exited) {
             event.preventDefault();
           }
+          return;
+        }
+
+        if (event.key === "ArrowDown") {
+          console.log("[CommandFocus] keyDown: ArrowDown (move-down)");
+          sendInsideCommand("move-down", event);
+          event.preventDefault();
           return;
         }
         if (event.key === "ArrowUp") {
-          console.log("[CommandFocus] keyDown: ArrowUp (selectNeighbor up)");
-          const handled = selectNeighbor(-1);
+          console.log("[CommandFocus] keyDown: ArrowUp (move-up)");
+          sendInsideCommand("move-up", event);
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "Enter" && !event.shiftKey) {
+          console.log("[CommandFocus] keyDown: Enter (insert-after)");
+          const handled = sendInsideCommand("insert-after", event);
           if (handled) {
             event.preventDefault();
           }
           return;
         }
-        if (event.key === "Enter" || event.key === " ") {
-          console.log("[CommandFocus] keyDown: Enter/Space (enterInside)");
-          const entered = enterInside();
-          if (entered) {
+        if (event.key === "Tab") {
+          const command = event.shiftKey ? "outdent" : "indent";
+          console.log("[CommandFocus] keyDown: Tab", {
+            shiftKey: event.shiftKey,
+            command,
+          });
+          const handled = event.shiftKey
+            ? sendInsideCommand("outdent", event)
+            : sendInsideCommand("indent", event);
+          if (handled) {
             event.preventDefault();
           }
           return;
         }
-        if (event.key === "Delete") {
-          console.log("[CommandFocus] keyDown: Delete (remove participant)");
-          const participant = getParticipant(activeScope, activeParticipantId);
-          if (participant?.handlers?.onRemove) {
-            participant.handlers.onRemove();
+        if (event.key === " " || event.code === "Space") {
+          console.log("[CommandFocus] keyDown: Space (toggle)");
+          sendInsideCommand("toggle", event);
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "Backspace" || event.key === "Delete") {
+          console.log("[CommandFocus] keyDown: Backspace/Delete (remove)");
+          const handled = sendInsideCommand("remove", event);
+          if (handled) {
             event.preventDefault();
           }
         }
-        return;
-      }
-
-      if (event.key === "Escape") {
-        console.log("[CommandFocus] keyDown: Escape (exitInside)");
-        const exited = exitInside();
-        if (exited) {
-          event.preventDefault();
-        }
-        return;
-      }
-
-      if (event.key === "ArrowDown") {
-        console.log("[CommandFocus] keyDown: ArrowDown (move-down)");
-        sendInsideCommand("move-down", event);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        console.log("[CommandFocus] keyDown: ArrowUp (move-up)");
-        sendInsideCommand("move-up", event);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === "Enter" && !event.shiftKey) {
-        console.log("[CommandFocus] keyDown: Enter (insert-after)");
-        const handled = sendInsideCommand("insert-after", event);
-        if (handled) {
-          event.preventDefault();
-        }
-        return;
-      }
-      if (event.key === "Tab") {
-        const command = event.shiftKey ? "outdent" : "indent";
-        console.log("[CommandFocus] keyDown: Tab", {
-          shiftKey: event.shiftKey,
-          command,
-        });
-        const handled = event.shiftKey
-          ? sendInsideCommand("outdent", event)
-          : sendInsideCommand("indent", event);
-        if (handled) {
-          event.preventDefault();
-        }
-        return;
-      }
-      if (event.key === " " || event.code === "Space") {
-        console.log("[CommandFocus] keyDown: Space (toggle)");
-        sendInsideCommand("toggle", event);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === "Backspace" || event.key === "Delete") {
-        console.log("[CommandFocus] keyDown: Backspace/Delete (remove)");
-        const handled = sendInsideCommand("remove", event);
-        if (handled) {
-          event.preventDefault();
-        }
+      } finally {
+        console.groupEnd();
       }
     },
     [
@@ -487,9 +632,11 @@ export function CommandFocusControllerProvider({
       getParticipant,
       isInsideParticipant,
       selectNeighbor,
+      isMacPlatform,
       sendInsideCommand,
     ]
   );
+
 
   useEffect(() => {
     if (!activeScope) {
@@ -530,6 +677,7 @@ export function CommandFocusControllerProvider({
       sendInsideCommand,
       registerParticipant,
       updateParticipant,
+      setInsideModulesController,
     }),
     [
       activeScope,
@@ -539,6 +687,7 @@ export function CommandFocusControllerProvider({
       handleKeyDown,
       isInsideParticipant,
       registerParticipant,
+      setInsideModulesController,
       sendInsideCommand,
       setActiveParticipant,
       setActiveScope,

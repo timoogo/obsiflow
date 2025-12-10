@@ -22,7 +22,7 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
         logToExternal(
           "CARD_ACTION",
           "INFO",
-          "card.mode_inside_toggle triggered"
+          `card.mode_inside_toggle triggered: ${cardActionHandlers.isInsideModule}`
         );
         cardActionHandlers.toggleInsideModule();
       },

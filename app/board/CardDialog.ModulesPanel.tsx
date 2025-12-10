@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  useCommandFocusParticipant,
+  type CommandFocusInsideHandlers,
+} from "@/app/shared/command-focus.controller";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ChevronDownIcon,
@@ -7,8 +11,8 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, JSX, KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChecklistItem,
   ChecklistModule,
@@ -17,14 +21,8 @@ import type {
 } from "./card-modules.logic";
 import { MODULE_TYPE_LABELS } from "./card-modules.logic";
 import { flattenModules } from "./card-modules.tree";
-import {
-  findChecklistNeighborIds,
-  findChecklistPath,
-} from "./checklist.tree";
-import {
-  useCommandFocusParticipant,
-  type CommandFocusInsideHandlers,
-} from "@/app/shared/command-focus.controller";
+import { findChecklistNeighborIds, findChecklistPath } from "./checklist.tree";
+import type { ModulesStructureControllerState } from "./useModulesStructureController";
 
 type ChecklistHandlers = {
   onAddRootItem: (moduleId: string) => string | null;
@@ -47,6 +45,10 @@ type ModulesPanelProps = {
   modules: Module[];
   selectedModuleId: string | null;
   isInsideMode: boolean;
+  structureState: ModulesStructureControllerState;
+  structureSelectionId: string | null;
+  onRequestEmptyCleanup: (moduleId: string | null) => void;
+  onKeepModuleAlive: (moduleId: string | null) => void;
   commandScopeId: string;
   disabled: boolean;
   registerModuleRef: (moduleId: string, node: HTMLDivElement | null) => void;
@@ -84,6 +86,10 @@ export function ModulesPanel({
   modules,
   selectedModuleId,
   isInsideMode,
+  structureState,
+  structureSelectionId,
+  onRequestEmptyCleanup,
+  onKeepModuleAlive,
   commandScopeId,
   disabled,
   registerModuleRef,
@@ -106,7 +112,9 @@ export function ModulesPanel({
   onChecklistFocusRequestHandled,
   activeChecklistItem,
 }: ModulesPanelProps) {
-  const [collapsedItems, setCollapsedItems] = useState<Record<string, boolean>>({});
+  const [collapsedItems, setCollapsedItems] = useState<Record<string, boolean>>(
+    {}
+  );
   const itemInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRef = useRef<string | null>(null);
   const moduleOrderMap = useMemo(() => {
@@ -140,10 +148,14 @@ export function ModulesPanel({
     let raf: number | null = null;
     const targetModule = modules.find(
       (candidate): candidate is ChecklistModule =>
-        candidate.id === checklistFocusRequest.moduleId && candidate.kind === "checklist",
+        candidate.id === checklistFocusRequest.moduleId &&
+        candidate.kind === "checklist"
     );
     if (targetModule) {
-      const path = findChecklistPath(targetModule.config.items, checklistFocusRequest.itemId);
+      const path = findChecklistPath(
+        targetModule.config.items,
+        checklistFocusRequest.itemId
+      );
       if (path) {
         const ancestorIds = collectAncestorIds(targetModule.config.items, path);
         if (ancestorIds.length > 0) {
@@ -202,7 +214,7 @@ export function ModulesPanel({
   const moveFocusByOffset = (
     checklistModule: ChecklistModule,
     currentId: string,
-    offset: number,
+    offset: number
   ) => {
     const visibleIds = getVisibleChecklistIds(checklistModule);
     const index = visibleIds.indexOf(currentId);
@@ -214,7 +226,10 @@ export function ModulesPanel({
   };
 
   const handleItemRemoval = (moduleEntry: ChecklistModule, itemId: string) => {
-    const { previous, next } = findChecklistNeighborIds(moduleEntry.config.items, itemId);
+    const { previous, next } = findChecklistNeighborIds(
+      moduleEntry.config.items,
+      itemId
+    );
     checklistHandlers.onRemoveItem(moduleEntry.id, itemId);
     requestItemFocus(previous ?? next ?? null);
   };
@@ -223,12 +238,15 @@ export function ModulesPanel({
     event: KeyboardEvent<HTMLInputElement>,
     currentModule: ChecklistModule,
     item: ChecklistItem,
-    isInsideActiveModule: boolean,
+    isInsideActiveModule: boolean
   ) => {
     if (isInsideActiveModule || disabled) {
       return;
     }
     if (event.key === "Enter" && !event.shiftKey) {
+      if (event.currentTarget.value.trim() === "") {
+        return;
+      }
       event.preventDefault();
       const newId = checklistHandlers.onInsertAfter(currentModule.id, item.id);
       if (newId) {
@@ -286,12 +304,14 @@ export function ModulesPanel({
 
   const renderChecklistItems = (
     moduleEntry: ChecklistModule,
-    isInsideActiveModule: boolean,
+    isInsideActiveModule: boolean
   ) => {
     const { completed, total } = summarizeChecklist(moduleEntry.config.items);
     const hasItems = moduleEntry.config.items.length > 0;
 
-    const summaryHasHierarchy = moduleEntry.config.items.some((item) => item.children?.length);
+    const summaryHasHierarchy = moduleEntry.config.items.some(
+      (item) => item.children?.length
+    );
 
     return (
       <div className="mt-3 space-y-3">
@@ -311,7 +331,12 @@ export function ModulesPanel({
 
         {hasItems ? (
           <div className="space-y-1">
-            {renderChecklistTree(moduleEntry, moduleEntry.config.items, 0, isInsideActiveModule)}
+            {renderChecklistTree(
+              moduleEntry,
+              moduleEntry.config.items,
+              0,
+              isInsideActiveModule
+            )}
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">Checklist vide.</p>
@@ -336,13 +361,15 @@ export function ModulesPanel({
     moduleEntry: ChecklistModule,
     items: ChecklistItem[],
     depth = 0,
-    isInsideActiveModule = false,
+    isInsideActiveModule = false
   ): JSX.Element[] => {
     const elements: JSX.Element[] = [];
 
     items.forEach((item) => {
       const hasChildren = Boolean(item.children?.length);
-      const isCollapsed = hasChildren ? Boolean(collapsedItems[item.id]) : false;
+      const isCollapsed = hasChildren
+        ? Boolean(collapsedItems[item.id])
+        : false;
 
       const isActiveRow =
         isInsideActiveModule &&
@@ -363,7 +390,9 @@ export function ModulesPanel({
               className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
               onClick={() => toggleCollapseState(item.id)}
               aria-label={
-                isCollapsed ? "Déplier les sous-tâches" : "Replier les sous-tâches"
+                isCollapsed
+                  ? "Déplier les sous-tâches"
+                  : "Replier les sous-tâches"
               }
             >
               {isCollapsed ? (
@@ -377,7 +406,9 @@ export function ModulesPanel({
           )}
           <Checkbox
             checked={item.checked}
-            onCheckedChange={() => checklistHandlers.onToggleItem(moduleEntry.id, item.id)}
+            onCheckedChange={() =>
+              checklistHandlers.onToggleItem(moduleEntry.id, item.id)
+            }
             onFocus={() => onChecklistItemFocus?.(moduleEntry.id, item.id)}
             disabled={disabled}
           />
@@ -388,7 +419,11 @@ export function ModulesPanel({
             value={item.label}
             placeholder="Tâche..."
             onChange={(event) =>
-              checklistHandlers.onLabelChange(moduleEntry.id, item.id, event.target.value)
+              checklistHandlers.onLabelChange(
+                moduleEntry.id,
+                item.id,
+                event.target.value
+              )
             }
             onKeyDown={(event) =>
               handleInputKeyDown(event, moduleEntry, item, isInsideActiveModule)
@@ -416,7 +451,7 @@ export function ModulesPanel({
               <Trash2Icon className="h-3.5 w-3.5" />
             </button>
           </div>
-        </div>,
+        </div>
       );
 
       if (hasChildren && !isCollapsed) {
@@ -425,8 +460,8 @@ export function ModulesPanel({
             moduleEntry,
             item.children ?? [],
             depth + 1,
-            isInsideActiveModule,
-          ),
+            isInsideActiveModule
+          )
         );
       }
     });
@@ -458,13 +493,16 @@ export function ModulesPanel({
         checklistHandlers={checklistHandlers}
         fileContextHandlers={fileContextHandlers}
         onModuleSectionChange={onModuleSectionChange}
-        onChecklistItemFocus={onChecklistItemFocus}
         handleItemRemoval={handleItemRemoval}
         renderChecklistItems={renderChecklistItems}
         renderChildren={(children) => renderModuleTree(children, depth + 1)}
         activeChecklistItem={activeChecklistItem}
         requestItemFocus={requestItemFocus}
         moveFocusByOffset={moveFocusByOffset}
+        isStructureMode={structureState.isStructureMode}
+        structureSelectionId={structureSelectionId}
+        onRequestEmptyCleanup={onRequestEmptyCleanup}
+        onKeepModuleAlive={onKeepModuleAlive}
       />
     ));
   };
@@ -535,6 +573,10 @@ type ModuleCardProps = {
   depth: number;
   order: number;
   scopeId: string;
+  isStructureMode: boolean;
+  structureSelectionId: string | null;
+  onRequestEmptyCleanup: (moduleId: string | null) => void;
+  onKeepModuleAlive: (moduleId: string | null) => void;
   disabled: boolean;
   registerModuleRef: (moduleId: string, node: HTMLDivElement | null) => void;
   focusModuleContainer: (moduleId: string | null) => void;
@@ -542,7 +584,10 @@ type ModuleCardProps = {
   onModuleClick: (moduleId: string) => void;
   onModuleFocus: (moduleId: string) => void;
   onModuleDragStart: (moduleId: string) => void;
-  onModuleDragOver: (event: DragEvent<HTMLDivElement>, moduleId: string) => void;
+  onModuleDragOver: (
+    event: DragEvent<HTMLDivElement>,
+    moduleId: string
+  ) => void;
   onModuleDrop: (moduleId: string) => void;
   onModuleDragEnd: () => void;
   onMoveModule: (moduleId: string, direction: -1 | 1) => void;
@@ -551,16 +596,22 @@ type ModuleCardProps = {
   checklistHandlers: ChecklistHandlers;
   fileContextHandlers: FileContextHandlers;
   onModuleSectionChange: (moduleId: string, section: string) => void;
-  onChecklistItemFocus?: (moduleId: string, itemId: string) => void;
   handleItemRemoval: (module: ChecklistModule, itemId: string) => void;
-  renderChecklistItems: (moduleEntry: ChecklistModule, isInsideActiveModule: boolean) => JSX.Element;
+  renderChecklistItems: (
+    moduleEntry: ChecklistModule,
+    isInsideActiveModule: boolean
+  ) => JSX.Element;
   renderChildren: (children: Module[]) => JSX.Element[];
   activeChecklistItem?: {
     moduleId: string;
     itemId: string;
   } | null;
   requestItemFocus: (itemId: string | null) => void;
-  moveFocusByOffset: (module: ChecklistModule, currentId: string, offset: number) => void;
+  moveFocusByOffset: (
+    module: ChecklistModule,
+    currentId: string,
+    offset: number
+  ) => void;
 };
 
 function ModuleCard({
@@ -568,6 +619,10 @@ function ModuleCard({
   depth,
   order,
   scopeId,
+  isStructureMode,
+  structureSelectionId,
+  onRequestEmptyCleanup,
+  onKeepModuleAlive,
   disabled,
   registerModuleRef,
   focusModuleContainer,
@@ -584,7 +639,6 @@ function ModuleCard({
   checklistHandlers,
   fileContextHandlers,
   onModuleSectionChange,
-  onChecklistItemFocus,
   handleItemRemoval,
   renderChecklistItems,
   renderChildren,
@@ -604,9 +658,13 @@ function ModuleCard({
 
   const participantHandlers = useMemo(
     () => ({
-      onEnterInside: () => focusFirstInteractiveElement(moduleEntry.id),
+      onEnterInside: () => {
+        onKeepModuleAlive(moduleEntry.id);
+        return focusFirstInteractiveElement(moduleEntry.id);
+      },
       onExitInside: () => {
         focusModuleContainer(moduleEntry.id);
+        onRequestEmptyCleanup(moduleEntry.id);
       },
       onRemove: () => onRemoveModule(moduleEntry.id),
       insideHandlers,
@@ -616,8 +674,10 @@ function ModuleCard({
       focusModuleContainer,
       insideHandlers,
       moduleEntry.id,
+      onKeepModuleAlive,
+      onRequestEmptyCleanup,
       onRemoveModule,
-    ],
+    ]
   );
 
   const participantConfig = useMemo(
@@ -627,14 +687,21 @@ function ModuleCard({
       type: moduleEntry.kind,
       handlers: participantHandlers,
     }),
-    [moduleEntry.id, moduleEntry.kind, order, participantHandlers],
+    [moduleEntry.id, moduleEntry.kind, order, participantHandlers]
   );
 
-  const { isActive, isInside } = useCommandFocusParticipant(scopeId, participantConfig);
+  const { isActive, isInside } = useCommandFocusParticipant(
+    scopeId,
+    participantConfig
+  );
+  const isStructureSelected =
+    isStructureMode && structureSelectionId === moduleEntry.id; // Structure-mode ring
 
   return (
     <div
-      className="rounded border bg-background/80 p-3 shadow-sm"
+      className={`rounded border bg-background/80 p-3 shadow-sm ${
+        isStructureSelected ? "ring-2 ring-primary" : ""
+      }`}
       style={{ marginLeft: depth * 12 }}
       id={`card-module-${moduleEntry.id}`}
       ref={(node) => registerModuleRef(moduleEntry.id, node)}
@@ -662,14 +729,17 @@ function ModuleCard({
               onBlur={(event) =>
                 onModuleSectionChange(
                   moduleEntry.id,
-                  event.target.value.trim() || "Checklist",
+                  event.target.value.trim() || "Checklist"
                 )
               }
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
                   const value = (event.target as HTMLInputElement).value;
-                  onModuleSectionChange(moduleEntry.id, value.trim() || "Checklist");
+                  onModuleSectionChange(
+                    moduleEntry.id,
+                    value.trim() || "Checklist"
+                  );
                   (event.target as HTMLInputElement).blur();
                 }
               }}
@@ -720,7 +790,9 @@ function ModuleCard({
             className="min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
             placeholder="Ajoute du contenu..."
             value={moduleEntry.config.content}
-            onChange={(event) => onTextareaChange(moduleEntry.id, event.target.value)}
+            onChange={(event) =>
+              onTextareaChange(moduleEntry.id, event.target.value)
+            }
             disabled={disabled}
           />
         </div>
@@ -741,7 +813,9 @@ function ModuleCard({
                   <button
                     type="button"
                     className="text-xs text-muted-foreground hover:text-destructive"
-                    onClick={() => fileContextHandlers.onRemoveLink(moduleEntry.id, file)}
+                    onClick={() =>
+                      fileContextHandlers.onRemoveLink(moduleEntry.id, file)
+                    }
                   >
                     Retirer
                   </button>
@@ -756,7 +830,10 @@ function ModuleCard({
               placeholder="@app/board/page.tsx"
               value={(moduleEntry as FileContextModule).draft ?? ""}
               onChange={(event) =>
-                fileContextHandlers.onDraftChange(moduleEntry.id, event.target.value)
+                fileContextHandlers.onDraftChange(
+                  moduleEntry.id,
+                  event.target.value
+                )
               }
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
@@ -778,11 +855,12 @@ function ModuleCard({
         </div>
       )}
 
-      {moduleEntry.kind === "notesGroup" && moduleEntry.children?.length > 0 && (
-        <div className="mt-3 space-y-3 border-l pl-3">
-          {renderChildren(moduleEntry.children)}
-        </div>
-      )}
+      {moduleEntry.kind === "notesGroup" &&
+        moduleEntry.children?.length > 0 && (
+          <div className="mt-3 space-y-3 border-l pl-3">
+            {renderChildren(moduleEntry.children)}
+          </div>
+        )}
     </div>
   );
 }
@@ -803,7 +881,11 @@ function useChecklistInsideHandlers({
     itemId: string;
   } | null;
   checklistHandlers: ChecklistHandlers;
-  moveFocusByOffset: (module: ChecklistModule, currentId: string, offset: number) => void;
+  moveFocusByOffset: (
+    module: ChecklistModule,
+    currentId: string,
+    offset: number
+  ) => void;
   handleItemRemoval: (module: ChecklistModule, itemId: string) => void;
   requestItemFocus: (itemId: string | null) => void;
 }): CommandFocusInsideHandlers | undefined {
@@ -831,9 +913,16 @@ function useChecklistInsideHandlers({
         checklistHandlers.onToggleItem(checklistModule.id, currentItemId);
         return true;
       },
-      "insert-after": () => {
+      "insert-after": (event) => {
         if (disabled) return false;
-        const newId = checklistHandlers.onInsertAfter(checklistModule.id, currentItemId);
+        const target = event?.target;
+        if (target instanceof HTMLInputElement && target.value.trim() === "") {
+          return false;
+        }
+        const newId = checklistHandlers.onInsertAfter(
+          checklistModule.id,
+          currentItemId
+        );
         if (newId) {
           requestItemFocus(newId);
         }
@@ -841,7 +930,10 @@ function useChecklistInsideHandlers({
       },
       indent: () => {
         if (disabled) return false;
-        const moved = checklistHandlers.onIndentItem(checklistModule.id, currentItemId);
+        const moved = checklistHandlers.onIndentItem(
+          checklistModule.id,
+          currentItemId
+        );
         if (moved) {
           requestItemFocus(currentItemId);
         }
@@ -849,7 +941,10 @@ function useChecklistInsideHandlers({
       },
       outdent: () => {
         if (disabled) return false;
-        const moved = checklistHandlers.onOutdentItem(checklistModule.id, currentItemId);
+        const moved = checklistHandlers.onOutdentItem(
+          checklistModule.id,
+          currentItemId
+        );
         if (moved) {
           requestItemFocus(currentItemId);
         }

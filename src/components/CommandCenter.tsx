@@ -172,7 +172,7 @@ function CommandCenter() {
       if (event.key.toLowerCase() !== "k") {
         return;
       }
-      if (!(event.metaKey || event.ctrlKey)) {
+      if (!event.ctrlKey) {
         return;
       }
       if (isEditableTarget(event.target)) {
