@@ -14,6 +14,8 @@ import {
   type CommandFocusInsideCommand,
   useCommandFocusController,
 } from "./command-focus.controller";
+import { logToExternal } from "@/lib/logging/external-logger";
+import { useCommandCenterStore } from "@/store/command-center.store";
 
 export type CommandShortcutAction =
   | "delete-current"
@@ -69,6 +71,64 @@ export function useCommandScopeShortcuts(
   }, [scopeId, handlers, registerScopeHandlers]);
 }
 
+type PrimaryModifier = "ctrl" | "cmd" | "ctrlOrCmd";
+
+const KEYMOD: {
+  PRIMARY: PrimaryModifier;
+} = {
+  PRIMARY: "ctrlOrCmd",
+};
+
+const ARROWS = {
+  LEFT: "ArrowLeft",
+  RIGHT: "ArrowRight",
+  UP: "ArrowUp",
+  DOWN: "ArrowDown",
+};
+
+type ShortcutCombo = {
+  key: string;
+  primary: boolean;
+  alt: boolean;
+  shift: boolean;
+};
+
+const DOMAIN_SHORTCUTS = {
+  MOVE_CARD_NEXT: {
+    key: ARROWS.RIGHT,
+    primary: false,
+    alt: true,
+    shift: true,
+  },
+  MOVE_CARD_PREV: {
+    key: ARROWS.LEFT,
+    primary: false,
+    alt: true,
+    shift: true,
+  },
+};
+
+const PARTICIPANT_SHORTCUTS = {
+  MOVE_UP: { key: ARROWS.UP, primary: true, alt: false, shift: false },
+  MOVE_DOWN: { key: ARROWS.DOWN, primary: true, alt: false, shift: false },
+  SWAP_UP: { key: ARROWS.UP, primary: true, alt: false, shift: true },
+  SWAP_DOWN: { key: ARROWS.DOWN, primary: true, alt: false, shift: true },
+};
+
+const FOCUS_SHORTCUTS = {
+  NEXT: { key: ARROWS.DOWN, primary: false, alt: false, shift: false },
+  PREV: { key: ARROWS.UP, primary: false, alt: false, shift: false },
+  NEXT_HORIZONTAL: { key: ARROWS.RIGHT, primary: false, alt: false, shift: false },
+  PREV_HORIZONTAL: { key: ARROWS.LEFT, primary: false, alt: false, shift: false },
+};
+
+const STRUCTURE_SHORTCUT: ShortcutCombo = {
+  key: "ù",
+  primary: true,
+  alt: false,
+  shift: false,
+};
+
 const INSIDE_COMMAND_KEYS: Record<
   string,
   CommandFocusInsideCommand | null
@@ -83,13 +143,44 @@ const INSIDE_COMMAND_KEYS: Record<
   Delete: "remove",
 };
 
+const DELETE_KEYS = new Set(["Delete", "Backspace"]);
+
 function isPrimaryModifier(event: KeyboardEvent) {
-  return event.metaKey || event.ctrlKey;
+  switch (KEYMOD.PRIMARY) {
+    case "ctrl":
+      return event.ctrlKey;
+    case "cmd":
+      return event.metaKey;
+    case "ctrlOrCmd":
+    default:
+      return event.ctrlKey || event.metaKey;
+  }
+}
+
+function matchShortcut(event: KeyboardEvent, combo: ShortcutCombo) {
+  const primaryActive = isPrimaryModifier(event);
+  if (combo.primary !== primaryActive) {
+    return false;
+  }
+  if (combo.alt !== event.altKey) {
+    return false;
+  }
+  if (combo.shift !== event.shiftKey) {
+    return false;
+  }
+  return event.key === combo.key;
+}
+
+function isDomainMoveKey(event: KeyboardEvent) {
+  return (
+    event.key === DOMAIN_SHORTCUTS.MOVE_CARD_NEXT.key ||
+    event.key === DOMAIN_SHORTCUTS.MOVE_CARD_PREV.key
+  );
 }
 
 function describeCombo(event: KeyboardEvent) {
   const parts: string[] = [];
-  if (event.metaKey || event.ctrlKey) {
+  if (isPrimaryModifier(event)) {
     parts.push("primary");
   }
   if (event.altKey) {
@@ -111,34 +202,35 @@ function matchesScopeTarget(scopeId: string, target: EventTarget | null) {
 }
 
 function resolveShortcutAction(event: KeyboardEvent): CommandShortcutAction | null {
-  const normalizedKey =
-    typeof event.key === "string" ? event.key.toLowerCase() : "";
-
-  if (!event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
-    if (event.key === "Delete" || event.key === "Backspace") {
-      return "delete-current";
-    }
+  if (
+    DELETE_KEYS.has(event.key) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !isPrimaryModifier(event)
+  ) {
+    return "delete-current";
   }
 
-  if (isPrimaryModifier(event) && !event.altKey) {
-    if (event.key === "ArrowUp") {
-      return event.shiftKey ? "swap-current-up" : "move-current-up";
-    }
-    if (event.key === "ArrowDown") {
-      return event.shiftKey ? "swap-current-down" : "move-current-down";
-    }
-    if (normalizedKey === "ù") {
-      return "toggle-structure-mode";
-    }
+  if (matchShortcut(event, PARTICIPANT_SHORTCUTS.SWAP_UP)) {
+    return "swap-current-up";
   }
-
-  if (event.altKey && !isPrimaryModifier(event) && !event.shiftKey) {
-    if (event.key === "ArrowRight") {
-      return "move-card-to-next-column";
-    }
-    if (event.key === "ArrowLeft") {
-      return "move-card-to-previous-column";
-    }
+  if (matchShortcut(event, PARTICIPANT_SHORTCUTS.SWAP_DOWN)) {
+    return "swap-current-down";
+  }
+  if (matchShortcut(event, PARTICIPANT_SHORTCUTS.MOVE_UP)) {
+    return "move-current-up";
+  }
+  if (matchShortcut(event, PARTICIPANT_SHORTCUTS.MOVE_DOWN)) {
+    return "move-current-down";
+  }
+  if (matchShortcut(event, STRUCTURE_SHORTCUT)) {
+    return "toggle-structure-mode";
+  }
+  if (matchShortcut(event, DOMAIN_SHORTCUTS.MOVE_CARD_NEXT)) {
+    return "move-card-to-next-column";
+  }
+  if (matchShortcut(event, DOMAIN_SHORTCUTS.MOVE_CARD_PREV)) {
+    return "move-card-to-previous-column";
   }
 
   return null;
@@ -179,6 +271,7 @@ export function CommandShortcutRouterProvider({
     activeParticipantId: null,
     isInsideParticipant: false,
   });
+  const domainMoveKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     focusStateRef.current = {
@@ -253,28 +346,41 @@ export function CommandShortcutRouterProvider({
     (event: KeyboardEvent):
       | { action: string; handled: boolean }
       | null => {
-      if (event.altKey || event.metaKey || event.ctrlKey) {
-        return null;
-      }
-      if (event.key === "ArrowDown") {
+      if (
+        matchShortcut(event, FOCUS_SHORTCUTS.NEXT) ||
+        matchShortcut(event, FOCUS_SHORTCUTS.NEXT_HORIZONTAL)
+      ) {
         return {
           action: "focus:next-participant",
           handled: focusNextParticipant(),
         };
       }
-      if (event.key === "ArrowUp") {
+      if (
+        matchShortcut(event, FOCUS_SHORTCUTS.PREV) ||
+        matchShortcut(event, FOCUS_SHORTCUTS.PREV_HORIZONTAL)
+      ) {
         return {
           action: "focus:previous-participant",
           handled: focusPreviousParticipant(),
         };
       }
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !isPrimaryModifier(event)
+      ) {
         return {
           action: "focus:enter-inside",
           handled: enterInside(),
         };
       }
-      if ((event.key === " " || event.code === "Space") && !event.shiftKey) {
+      if (
+        (event.key === " " || event.code === "Space") &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !isPrimaryModifier(event)
+      ) {
         return {
           action: "focus:enter-inside",
           handled: enterInside(),
@@ -283,6 +389,34 @@ export function CommandShortcutRouterProvider({
       return null;
     },
     [enterInside, focusNextParticipant, focusPreviousParticipant]
+  );
+
+  const handleDomainShortcut = useCallback(
+    (action: CommandShortcutAction, event: KeyboardEvent): boolean => {
+      if (
+        action !== "move-card-to-next-column" &&
+        action !== "move-card-to-previous-column"
+      ) {
+        return false;
+      }
+      const commandId =
+        action === "move-card-to-next-column"
+          ? "card.move_next_column"
+          : "card.move_previous_column";
+      const state = useCommandCenterStore.getState();
+      logToExternal(
+        "KEYBOARD_SHORTCUT",
+        "DEBUG",
+        `Shortcut ${describeCombo(event)} -> command ${commandId} (activeCardId=${
+          state.activeCardId ?? "none"
+        })`
+      );
+      const result = state.executeCommandById(commandId);
+      // convention : false = échec explicite, tout le reste = OK
+      return result !== false;
+      
+    },
+    []
   );
 
   const handleKeyDown = useCallback(
@@ -316,9 +450,18 @@ export function CommandShortcutRouterProvider({
         reason: null as string | null,
       };
       const flushLog = () => {
-        console.log("[Keyboard] Event", debugInfo);
+        console.log(
+          "[Keyboard]",
+          debugInfo.combo,
+          "action=" + (debugInfo.action ?? "null"),
+          "executed=" + debugInfo.executed,
+          "reason=" + (debugInfo.reason ?? "null"),
+          "scope=" + debugInfo.activeScope,
+          "participant=" + (debugInfo.activeParticipantId ?? "null")
+        );
       };
-
+      
+  
       if (!scopeId) {
         debugInfo.reason = "no-active-scope";
         flushLog();
@@ -334,7 +477,7 @@ export function CommandShortcutRouterProvider({
         flushLog();
         return;
       }
-
+  
       if (isInsideParticipant) {
         const result = handleInsideKey(event);
         if (result) {
@@ -351,7 +494,7 @@ export function CommandShortcutRouterProvider({
         }
         return;
       }
-
+  
       if (event.key === "Escape") {
         const exited = exitInside();
         debugInfo.action = "focus:exit-inside";
@@ -363,7 +506,7 @@ export function CommandShortcutRouterProvider({
         }
         return;
       }
-
+  
       const navigated = handleFocusNavigation(event);
       if (navigated) {
         debugInfo.action = navigated.action;
@@ -375,7 +518,7 @@ export function CommandShortcutRouterProvider({
         }
         return;
       }
-
+  
       const action = resolveShortcutAction(event);
       if (!action) {
         debugInfo.reason = "no-action";
@@ -383,6 +526,31 @@ export function CommandShortcutRouterProvider({
         return;
       }
       debugInfo.action = action;
+  
+      if (
+        action === "move-card-to-next-column" ||
+        action === "move-card-to-previous-column"
+      ) {
+        domainMoveKeyRef.current = event.key;
+
+        const executedByCommandCenter = handleDomainShortcut(action, event);
+        debugInfo.hasHandler = executedByCommandCenter;
+        debugInfo.executed = executedByCommandCenter ? "yes" : "no";
+        if (!executedByCommandCenter) {
+          debugInfo.reason = "domain-shortcut-fallback";
+        }
+        flushLog();
+  
+        // On consomme TOUJOURS l’évènement clavier pour bloquer la navigation navigateur.
+        stopEvent(event);
+  
+        // Si la commande domaine a réussi, on s’arrête là.
+        // Sinon, on laisse la suite (handlers de scope) décider quoi faire.
+        if (executedByCommandCenter) {
+          return;
+        }
+      }
+  
       const handlers = handlersRef.current.get(scopeId);
       debugInfo.registeredActions = handlers ? Object.keys(handlers) : [];
       if (!handlers) {
@@ -390,6 +558,7 @@ export function CommandShortcutRouterProvider({
         flushLog();
         return;
       }
+  
       const handler = handlers[action];
       debugInfo.hasHandler = Boolean(handler);
       if (!handler) {
@@ -397,6 +566,7 @@ export function CommandShortcutRouterProvider({
         flushLog();
         return;
       }
+  
       const context = {
         scopeId,
         activeParticipantId,
@@ -409,15 +579,31 @@ export function CommandShortcutRouterProvider({
         stopEvent(event);
       }
     },
-    [exitInside, handleFocusNavigation, handleInsideKey]
+    [exitInside, handleDomainShortcut, handleFocusNavigation, handleInsideKey]
   );
+  
+  const handleKeyUp = useCallback(
+    (event: KeyboardEvent) => {
+      if (domainMoveKeyRef.current !== event.key && !isDomainMoveKey(event)) {
+        return;
+      }
+      domainMoveKeyRef.current = null;
+      stopEvent(event);
+    },
+    []
+  );
+  
 
   useEffect(() => {
     window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("keyup", handleKeyUp, true);
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("keyup", handleKeyUp, true);
     };
-  }, [handleKeyDown]);
+  }, [handleKeyDown, handleKeyUp]);
+  
+
 
   const contextValue = useMemo<ShortcutRegistryContextValue>(
     () => ({

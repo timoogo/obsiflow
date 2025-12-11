@@ -85,7 +85,13 @@ function getAvailableActions(executionContext: CommandExecutionContext): Command
 
   const scopedActions: CommandAction[] = [];
 
-  if (executionContext.context === "card") {
+  const canExposeCardActions =
+    executionContext.context === "card" ||
+    (executionContext.context === "board" &&
+      Boolean(executionContext.boardDomainGateway) &&
+      Boolean(executionContext.activeCardId ?? executionContext.focusedCardId));
+
+  if (canExposeCardActions) {
     scopedActions.push(...getCardActions(executionContext));
   }
 

@@ -70,6 +70,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const [isMutating, setIsMutating] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
   const autoOpenCardIdRef = useRef<string | null>(null);
+  const boardStateRef = useRef<BoardWithContext | null>(initialBoard);
   const [createDialogState, setCreateDialogState] = useState<{
     open: boolean;
     columnId: string | null;
@@ -79,11 +80,51 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const searchParams = useSearchParams();
   const repoPath = board?.repoPath ?? null;
   const setFocusedCard = useCommandCenterStore((state) => state.setFocusedCard);
-  const { setActiveScope } = useCommandFocusController();
+  const setCardContext = useCommandCenterStore((state) => state.setCardContext);
+  const registerBoardDomainGateway = useCommandCenterStore(
+    (state) => state.registerBoardDomainGateway
+  );
+  const activeCardId = useCommandCenterStore((state) => state.activeCardId);
+  const focusedCardId = useCommandCenterStore((state) => state.focusedCardId);
+  const {
+    activeScope,
+    activeParticipantId,
+    setActiveScope,
+    setActiveParticipant,
+  } = useCommandFocusController();
 
   useEffect(() => {
     setBoard(initialBoard);
   }, [initialBoard]);
+
+  useEffect(() => {
+    boardStateRef.current = board;
+  }, [board]);
+
+  useEffect(() => {
+    const gateway = {
+      getBoardState: () => {
+        const current = boardStateRef.current;
+        if (!current) {
+          throw new Error("Board state unavailable");
+        }
+        return current;
+      },
+      updateBoardState: (next: BoardWithContext) => {
+        boardStateRef.current = next;
+        setBoard(next);
+        logToExternal(
+          "BOARD_DOMAIN",
+          "DEBUG",
+          `BoardDomainGateway updateBoardState applied (cardCount=${Object.keys(next.cards ?? {}).length})`
+        );
+      },
+    };
+    registerBoardDomainGateway(gateway);
+    return () => {
+      registerBoardDomainGateway(undefined);
+    };
+  }, [registerBoardDomainGateway]);
 
   const descriptor = board?.descriptor ?? null;
   const projectId = descriptor?.projectId ?? null;
@@ -191,6 +232,28 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     console.log("[Scopes] Board -> activate", { scopeId: BOARD_SCOPE_ID });
     setActiveScope(BOARD_SCOPE_ID);
   }, [columns.length, isDialogOpen, setActiveScope]);
+
+  useEffect(() => {
+    if (isDialogOpen) {
+      return;
+    }
+    const targetCardId = focusedCardId ?? activeCardId;
+    if (!targetCardId) {
+      return;
+    }
+    if (!cardIndexMap.has(targetCardId)) {
+      return;
+    }
+    setActiveScope(BOARD_SCOPE_ID);
+    setActiveParticipant(BOARD_SCOPE_ID, targetCardId);
+  }, [
+    activeCardId,
+    focusedCardId,
+    cardIndexMap,
+    isDialogOpen,
+    setActiveParticipant,
+    setActiveScope,
+  ]);
 
   const openCardPathInObsidian = useCallback(
     (relativePath?: string | null) => {
@@ -316,12 +379,40 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     [branchName, projectId, updateQueryParams],
   );
 
+  const focusCardForCommands = useCallback(
+    (cardId: string) => {
+      setFocusedCard(cardId);
+      if (projectId && boardIdentifier) {
+        setCardContext(projectId, boardIdentifier, cardId);
+      }
+    },
+    [boardIdentifier, projectId, setCardContext, setFocusedCard]
+  );
+
+  useEffect(() => {
+    if (activeScope !== BOARD_SCOPE_ID) {
+      return;
+    }
+    if (!activeParticipantId) {
+      return;
+    }
+    if (!cardIndexMap.has(activeParticipantId)) {
+      return;
+    }
+    focusCardForCommands(activeParticipantId);
+  }, [
+    activeParticipantId,
+    activeScope,
+    cardIndexMap,
+    focusCardForCommands,
+  ]);
+
   const handleOpenCard = useCallback(
     (card: CardView) => {
-      setFocusedCard(card.id);
+      focusCardForCommands(card.id);
       openCard(card, true);
     },
-    [openCard, setFocusedCard],
+    [focusCardForCommands, openCard],
   );
 
   const handleDialogChange = useCallback(
@@ -351,10 +442,10 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     const targetCard = flatNodes.find((card) => card.id === requestedCardId);
     if (targetCard) {
       autoOpenCardIdRef.current = requestedCardId;
-      setFocusedCard(targetCard.id);
+      focusCardForCommands(targetCard.id);
       openCard(targetCard, false);
     }
-  }, [requestedCardId, flatNodes, openCard, setFocusedCard]);
+  }, [requestedCardId, flatNodes, openCard, focusCardForCommands]);
 
   const handleMoveCard = useCallback(
     async (
@@ -363,7 +454,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       source: "context_menu" | "command_palette" = "context_menu"
     ) => {
       try {
-        setFocusedCard(card.id);
+        focusCardForCommands(card.id);
         logToExternal(
           "BOARD_ACTION",
           "INFO",
@@ -389,13 +480,13 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         // error already handled in mutateBoard
       }
     },
-    [mutateBoard, setFocusedCard]
+    [focusCardForCommands, mutateBoard]
   );
 
   const handleDeleteCard = useCallback(
     async (card: CardView) => {
       try {
-        setFocusedCard(card.id);
+        focusCardForCommands(card.id);
         await mutateBoard("/api/cards/delete", {
           cardPath: card.path,
         });
@@ -406,7 +497,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         // error already handled in mutateBoard
       }
     },
-    [mutateBoard, setFocusedCard]
+    [focusCardForCommands, mutateBoard]
   );
 
   const openCreateDialog = useCallback((columnId?: string | null) => {
@@ -414,9 +505,9 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   }, []);
   const handleCardFocus = useCallback(
     (card: CardView) => {
-      setFocusedCard(card.id);
+      focusCardForCommands(card.id);
     },
-    [setFocusedCard]
+    [focusCardForCommands]
   );
 
   const handleCreateCardInColumn = useCallback(
@@ -505,32 +596,8 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         void handleDeleteCard(entry.card);
         return true;
       },
-      "move-card-to-next-column": ({ activeParticipantId }) => {
-        const entry = getCardEntry(activeParticipantId);
-        if (!entry) {
-          return false;
-        }
-        const nextColumn = columns[entry.columnIndex + 1];
-        if (!nextColumn) {
-          return false;
-        }
-        void handleMoveCard(entry.card, nextColumn.id, "command_palette");
-        return true;
-      },
-      "move-card-to-previous-column": ({ activeParticipantId }) => {
-        const entry = getCardEntry(activeParticipantId);
-        if (!entry) {
-          return false;
-        }
-        const previousColumn = columns[entry.columnIndex - 1];
-        if (!previousColumn) {
-          return false;
-        }
-        void handleMoveCard(entry.card, previousColumn.id, "command_palette");
-        return true;
-      },
     };
-  }, [cardIndexMap, columns, handleDeleteCard, handleMoveCard]);
+  }, [cardIndexMap, handleDeleteCard]);
   useCommandScopeShortcuts(BOARD_SCOPE_ID, boardScopeShortcuts);
   useEffect(() => {
     console.log("[Shortcuts] Board register", {
@@ -606,14 +673,14 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         displayTitle: getCardTitle(rawCard),
         previewText: getCardPreview(rawCard),
       };
-      setFocusedCard(detail.cardId);
+      focusCardForCommands(detail.cardId);
       void handleMoveCard(cardView, detail.targetColumnId, "command_palette");
     };
     window.addEventListener("obsiflow:command-move-card-request", handler);
     return () => {
       window.removeEventListener("obsiflow:command-move-card-request", handler);
     };
-  }, [board, descriptor, handleMoveCard, setFocusedCard]);
+  }, [board, descriptor, focusCardForCommands, handleMoveCard]);
 
   return (
     <div className="flex min-h-screen flex-col">

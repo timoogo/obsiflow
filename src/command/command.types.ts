@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { BoardState } from "@/domain/card.domain";
 
 type CommandScopeDefinition = "global" | "board" | "card";
 type CommandContextDefinition = "none" | "board" | "card";
@@ -18,6 +19,7 @@ type CommandExecutionContextDefinition = {
   focusedCardId: string | null;
   currentTemplateId: string | null;
   cardActionHandlers?: CardActionHandlers | null;
+  boardDomainGateway?: BoardDomainGateway;
 };
 
 type CommandActionDefinition = {
@@ -61,10 +63,15 @@ type CardActionHandlers = {
   openInObsidian: () => void;
 };
 
+type BoardDomainGateway = {
+  getBoardState(): BoardState;
+  updateBoardState(next: BoardState): void;
+};
+
 export type CommandScope = CommandScopeDefinition;
 export type CommandContext = CommandContextDefinition;
 export type CommandExecutionContext = CommandExecutionContextDefinition;
 export type CommandVisualKind = CommandVisualKindDefinition;
 export type CommandAction = CommandActionDefinition;
 export type SearchableCard = SearchableCardDefinition;
-export type { CardActionHandlers };
+export type { CardActionHandlers, BoardDomainGateway };

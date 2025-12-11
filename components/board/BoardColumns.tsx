@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 
 import { useCommandFocusController, useCommandFocusParticipant } from "@/app/shared/command-focus.controller";
 import type { BoardDTO } from "@/lib/vault/types";
@@ -82,6 +82,13 @@ function BoardCard({
   const handleCommandFocus = useCallback(() => {
     onCommandFocus(card.id);
   }, [card.id, onCommandFocus]);
+
+  useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    onCardFocus?.(card, currentColumnId);
+  }, [card, currentColumnId, isActive, onCardFocus]);
 
   return (
     <ContextMenu>

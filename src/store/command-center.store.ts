@@ -8,6 +8,8 @@ import type {
   CommandExecutionContext,
   SearchableCard,
 } from "@/command/command.types";
+import { getAvailableActions } from "@/command/command.registry";
+import { logToExternal } from "@/lib/logging/external-logger";
 
 export type ColumnPickerOption = {
   id: string;
@@ -27,6 +29,7 @@ type CommandCenterState = {
   focusedCardId: string | null;
   currentTemplateId: string | null;
   cardActionHandlers: CardActionHandlers | null | undefined;
+  boardDomainGateway: CommandExecutionContext["boardDomainGateway"];
 
   mode: CommandMode;
   searchableCards: SearchableCard[];
@@ -47,6 +50,9 @@ type CommandCenterState = {
   setFocusedCard: (cardId: string | null) => void;
 
   registerCardActionHandlers: (handlers: CardActionHandlers | null | undefined) => void;
+  registerBoardDomainGateway: (
+    gateway: CommandExecutionContext["boardDomainGateway"]
+  ) => void;
 
   enterCardSearchMode: (cards: SearchableCard[]) => void;
   resetMode: () => void;
@@ -57,6 +63,7 @@ type CommandCenterState = {
     columnOrder: string[],
   ) => Promise<string | null>;
   completeCardPicker: (selection: string | null) => void;
+  executeCommandById: (actionId: string) => boolean;
 };
 
 const buildHomeContextState = () => ({
@@ -68,6 +75,7 @@ const buildHomeContextState = () => ({
   focusedCardId: null,
   currentTemplateId: null,
   cardActionHandlers: undefined,
+  boardDomainGateway: undefined as unknown as CommandExecutionContext["boardDomainGateway"],
 });
 
 const useCommandCenterStore = create<CommandCenterState>((set, get) => ({
@@ -142,6 +150,10 @@ const useCommandCenterStore = create<CommandCenterState>((set, get) => ({
     })),
 
   registerCardActionHandlers: (handlers) => set({ cardActionHandlers: handlers }),
+  registerBoardDomainGateway: (gateway) =>
+    set({
+      boardDomainGateway: gateway ?? undefined,
+    }),
 
   enterCardSearchMode: (cards) =>
     set({
@@ -217,6 +229,63 @@ const useCommandCenterStore = create<CommandCenterState>((set, get) => ({
       cardPickerResolver: null,
       mode: "default",
     });
+  },
+  executeCommandById: (actionId) => {
+    if (!actionId) {
+      return false;
+    }
+    const state = get();
+    const executionContext: CommandExecutionContext = {
+      scope: state.scope,
+      context: state.context,
+      currentProjectId: state.currentProjectId,
+      currentBoardId: state.currentBoardId,
+      activeCardId: state.activeCardId,
+      focusedCardId: state.focusedCardId,
+      currentTemplateId: state.currentTemplateId,
+      cardActionHandlers: state.cardActionHandlers ?? undefined,
+      boardDomainGateway: state.boardDomainGateway ?? undefined,
+    };
+    const availableActions = getAvailableActions(executionContext);
+    logToExternal(
+      "COMMAND",
+      "DEBUG",
+      `executeCommandById lookup action=${actionId} scope=${executionContext.scope} context=${executionContext.context} activeCardId=${executionContext.activeCardId ?? "none"} hasGateway=${Boolean(
+        executionContext.boardDomainGateway
+      )} available=[${availableActions.map((entry) => entry.id).join(",")}]`
+    );
+    const action = availableActions.find((entry) => entry.id === actionId);
+    if (!action) {
+      logToExternal(
+        "COMMAND",
+        "WARN",
+        `executeCommandById: action ${actionId} introuvable (scope=${executionContext.scope}, context=${executionContext.context})`
+      );
+      return false;
+    }
+    try {
+      const result = action.run(executionContext);
+      Promise.resolve(result).catch((error) => {
+        const message =
+          error instanceof Error ? error.message : "Unknown failure";
+        console.error(`[CommandCenterStore] action ${actionId} failed`, error);
+        logToExternal(
+          "COMMAND",
+          "ERROR",
+          `executeCommandById: action ${actionId} failed: ${message}`
+        );
+      });
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown failure";
+      console.error(`[CommandCenterStore] action ${actionId} threw`, error);
+      logToExternal(
+        "COMMAND",
+        "ERROR",
+        `executeCommandById: action ${actionId} threw: ${message}`
+      );
+      return false;
+    }
   },
 }));
 

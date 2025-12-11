@@ -1,14 +1,39 @@
-import { CommandExecutionContext, CommandAction } from "./command.types";
+import { runBaseAction, type BaseActionContext } from "@/actions/actions.base";
+import type { BoardState } from "@/domain/card.domain";
 import { logToExternal } from "@/lib/logging/external-logger";
+import type { CommandExecutionContext, CommandAction } from "./command.types";
 
 const CARD_ACTION_GROUP = "Actions de la card";
 
-function getCardActions(executionContext: CommandExecutionContext): CommandAction[] {
-  const cardActionHandlers = executionContext.cardActionHandlers;
-  if (executionContext.context !== "card" || !cardActionHandlers) {
+function getCardActions(
+  executionContext: CommandExecutionContext
+): CommandAction[] {
+  const canRunUiActions = executionContext.context === "card";
+  const canRunDomainActions =
+    Boolean(executionContext.boardDomainGateway) &&
+    Boolean(resolveTargetCardId(executionContext));
+
+  if (!canRunUiActions && !canRunDomainActions) {
     return [];
   }
 
+  const actions: CommandAction[] = [];
+  if (canRunUiActions) {
+    actions.push(...buildUiCardActions(executionContext));
+  }
+  if (canRunDomainActions) {
+    actions.push(...buildDomainCardActions(executionContext));
+  }
+  return actions;
+}
+
+function buildUiCardActions(
+  executionContext: CommandExecutionContext
+): CommandAction[] {
+  const cardActionHandlers = executionContext.cardActionHandlers;
+  if (!cardActionHandlers) {
+    return [];
+  }
   return [
     {
       id: "card.mode_inside_toggle",
@@ -160,9 +185,324 @@ function getCardActions(executionContext: CommandExecutionContext): CommandActio
         );
         handlers.openInObsidian();
       },
-    }
-    
+    },
   ];
+}
+
+function buildDomainCardActions(
+  executionContext: CommandExecutionContext
+): CommandAction[] {
+  const actions: CommandAction[] = [];
+  const { boardDomainGateway } = executionContext;
+  if (!boardDomainGateway) {
+    return actions;
+  }
+  const cardId = resolveTargetCardId(executionContext);
+  if (!cardId) {
+    return actions;
+  }
+  const boardState = boardDomainGateway.getBoardState();
+  const activeCard = getActiveCard(boardState, cardId);
+  const isFlagged = Boolean(activeCard?.yaml?.commandCenterFlag);
+
+  actions.push({
+    id: "card.create_follow_up",
+    label: "Créer une card de suivi",
+    description: "Ajoute une card après celle-ci pour continuer le travail.",
+    scope: "card",
+    group: CARD_ACTION_GROUP,
+    kind: "create",
+    run: () => {
+      logToExternal("CARD_ACTION", "INFO", "card.create_follow_up triggered");
+      createFollowUpCard(executionContext);
+    },
+  });
+
+  actions.push({
+    id: "card.duplicate_current",
+    label: "Dupliquer cette card",
+    scope: "card",
+    group: CARD_ACTION_GROUP,
+    kind: "create",
+    run: () => {
+      logToExternal("CARD_ACTION", "INFO", "card.duplicate_current triggered");
+      duplicateActiveCard(executionContext);
+    },
+  });
+
+  actions.push({
+    id: "card.delete_current",
+    label: "Supprimer cette card",
+    description: "Déplace la card dans la liste des invalides (soft-delete).",
+    scope: "card",
+    group: CARD_ACTION_GROUP,
+    run: () => {
+      logToExternal("CARD_ACTION", "INFO", "card.delete_current triggered");
+      deleteActiveCard(executionContext);
+    },
+  });
+
+  actions.push({
+    id: "card.move_next_column",
+    label: "Déplacer vers la colonne suivante",
+    scope: "card",
+    group: CARD_ACTION_GROUP,
+    run: () => {
+      logToExternal(
+        "CARD_ACTION",
+        "INFO",
+        "card.move_next_column triggered"
+      );
+      moveActiveCardToNeighbor(executionContext, "next");
+    },
+  });
+
+  actions.push({
+    id: "card.move_previous_column",
+    label: "Déplacer vers la colonne précédente",
+    scope: "card",
+    group: CARD_ACTION_GROUP,
+    run: () => {
+      logToExternal(
+        "CARD_ACTION",
+        "INFO",
+        "card.move_previous_column triggered"
+      );
+      moveActiveCardToNeighbor(executionContext, "previous");
+    },
+  });
+
+  actions.push({
+    id: "card.toggle_attention_flag",
+    label: isFlagged
+      ? "Retirer le flag attention"
+      : "Marquer la card à suivre",
+    scope: "card",
+    group: CARD_ACTION_GROUP,
+    run: () => {
+      logToExternal(
+        "CARD_ACTION",
+        "INFO",
+        "card.toggle_attention_flag triggered"
+      );
+      toggleAttentionFlag(executionContext);
+    },
+  });
+
+  return actions;
+}
+
+type DomainExecutor = (params: {
+  boardState: BoardState;
+  ctx: BaseActionContext<"card">;
+  cardId: string;
+}) => BaseActionContext<"card"> | null;
+
+function runCardDomainAction(
+  executionContext: CommandExecutionContext,
+  executor: DomainExecutor
+): void {
+  const gateway = executionContext.boardDomainGateway;
+  if (!gateway) {
+    console.warn("[CommandCenter] Domain action sans boardDomainGateway");
+    return;
+  }
+  const cardId = resolveTargetCardId(executionContext);
+  if (!cardId) {
+    console.warn("[CommandCenter] Domain action sans card active/focused");
+    return;
+  }
+  const boardState = gateway.getBoardState();
+  const ctx: BaseActionContext<"card"> = {
+    source: "keyboard",
+    state: boardState,
+  };
+  const nextCtx = executor({ boardState, ctx, cardId });
+  if (!nextCtx) {
+    return;
+  }
+  gateway.updateBoardState(nextCtx.state);
+}
+
+function createFollowUpCard(executionContext: CommandExecutionContext): void {
+  runCardDomainAction(executionContext, ({ boardState, ctx, cardId }) => {
+    const activeCard = getActiveCard(boardState, cardId);
+    const parentColumnId =
+      activeCard?.columnId ?? getOrderedColumnIds(boardState)[0];
+
+    if (!parentColumnId) {
+      console.warn("[CommandCenter] create_follow_up sans colonne", {
+        cardId,
+      });
+      return null;
+    }
+
+    const displayTitle = activeCard
+      ? `Suivi · ${deriveCardTitle(activeCard)}`
+      : "Nouvelle card";
+
+    return runBaseAction("card", "create", ctx, {
+      parentId: parentColumnId,
+      position: activeCard ? { kind: "after", id: activeCard.id } : undefined,
+      payload: {
+        title: displayTitle,
+        initialYaml: activeCard ? { followUpFrom: activeCard.id } : undefined,
+      },
+    });
+  });
+}
+
+function duplicateActiveCard(executionContext: CommandExecutionContext): void {
+  runCardDomainAction(executionContext, ({ boardState, ctx, cardId }) => {
+    const card = getActiveCard(boardState, cardId);
+    if (!card) {
+      console.warn("[CommandCenter] duplicate sans card active", {
+        cardId,
+      });
+      return null;
+    }
+
+    return runBaseAction("card", "duplicate", ctx, {
+      resourceId: card.id,
+      toParentId: card.columnId,
+      position: { kind: "after", id: card.id },
+    });
+  });
+}
+
+function deleteActiveCard(executionContext: CommandExecutionContext): void {
+  runCardDomainAction(executionContext, ({ boardState, ctx, cardId }) => {
+    const card = getActiveCard(boardState, cardId);
+    if (!card) {
+      console.warn("[CommandCenter] delete sans card active", {
+        cardId,
+      });
+      return null;
+    }
+    return runBaseAction("card", "delete", ctx, {
+      resourceId: card.id,
+      hardDelete: false,
+    });
+  });
+}
+
+function moveActiveCardToNeighbor(
+  executionContext: CommandExecutionContext,
+  direction: "next" | "previous"
+): void {
+  runCardDomainAction(executionContext, ({ boardState, ctx, cardId }) => {
+    const card = getActiveCard(boardState, cardId);
+    if (!card) {
+      console.warn("[CommandCenter] move sans card active", { cardId });
+      return null;
+    }
+    const offset = direction === "next" ? 1 : -1;
+    const targetColumnId = findNeighborColumnId(
+      boardState,
+      card.columnId,
+      offset
+    );
+
+    if (!targetColumnId) {
+      console.warn("[CommandCenter] move sans colonne cible", {
+        cardId,
+        direction,
+      });
+      return null;
+    }
+
+    return runBaseAction("card", "move", ctx, {
+      resourceId: card.id,
+      toParentId: targetColumnId,
+      position: { kind: "bottom" },
+    });
+  });
+}
+
+function toggleAttentionFlag(
+  executionContext: CommandExecutionContext
+): void {
+  runCardDomainAction(executionContext, ({ boardState, ctx, cardId }) => {
+    const card = getActiveCard(boardState, cardId);
+    if (!card) {
+      console.warn("[CommandCenter] toggle flag sans card active", { cardId });
+      return null;
+    }
+    const isFlagged = Boolean(card.yaml?.commandCenterFlag);
+
+    return runBaseAction("card", "modify", ctx, {
+      resourceId: card.id,
+      patch: {
+        yaml: {
+          commandCenterFlag: !isFlagged,
+        },
+      },
+    });
+  });
+}
+
+type BoardCard = BoardState["cards"][string];
+
+function resolveTargetCardId(
+  executionContext: CommandExecutionContext
+): string | null {
+  return executionContext.activeCardId ?? executionContext.focusedCardId ?? null;
+}
+
+function getActiveCard(
+  boardState: BoardState,
+  activeCardId?: string | null
+): BoardCard | null {
+  if (!activeCardId) {
+    return null;
+  }
+  return boardState.cards[activeCardId] ?? null;
+}
+
+function getOrderedColumnIds(boardState: BoardState): string[] {
+  const explicit = boardState.columnsOrder ?? [];
+  const columns = boardState.columns;
+  if (explicit.length > 0) {
+    return explicit.filter((columnId) => Boolean(columns[columnId]));
+  }
+  return Object.keys(columns);
+}
+
+function findNeighborColumnId(
+  boardState: BoardState,
+  columnId: string,
+  offset: number
+): string | null {
+  const ordered = getOrderedColumnIds(boardState);
+  const index = ordered.findIndex((entry) => entry === columnId);
+  if (index === -1) {
+    return null;
+  }
+  const targetIndex = index + offset;
+  if (targetIndex < 0 || targetIndex >= ordered.length) {
+    return null;
+  }
+  return ordered[targetIndex] ?? null;
+}
+
+function deriveCardTitle(card: BoardCard): string {
+  const yaml = card.yaml ?? {};
+  const titleCandidates = [yaml.title, yaml.name, yaml.label];
+  for (const candidate of titleCandidates) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  if (typeof card.content === "string" && card.content.trim().length > 0) {
+    const firstLine = card.content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
+    if (firstLine) {
+      return firstLine;
+    }
+  }
+  return card.id;
 }
 
 export { getCardActions };
