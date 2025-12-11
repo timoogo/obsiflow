@@ -10,7 +10,7 @@ export default function BoardLayout({ children }: BoardLayoutProps) {
   return (
     <div className="relative min-h-screen">
       {children}
-      <CommandBubble />
+      <CommandBubble className="z-50" />
     </div>
   );
 }

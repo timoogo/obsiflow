@@ -32,15 +32,20 @@ export type TextareaModule = {
   };
 };
 
+export type FileContextEntry = {
+  id: string;
+  path: string;
+  label?: string;
+};
+
 export type FileContextModule = {
   id: string;
   kind: "fileContext";
   section: string;
   children?: Module[];
   config: {
-    files: string[];
+    files: FileContextEntry[];
   };
-  draft?: string;
 };
 
 export type NotesGroupModule = {
@@ -90,6 +95,67 @@ export const generateId = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : Math.random().toString(36).slice(2, 9);
+
+export function createFileContextEntry(
+  initial?: Partial<FileContextEntry>,
+): FileContextEntry {
+  const id =
+    typeof initial?.id === "string" && initial.id.trim().length > 0
+      ? initial.id
+      : generateId();
+  const path = typeof initial?.path === "string" ? initial.path : "";
+  const label =
+    typeof initial?.label === "string" && initial.label.trim().length > 0
+      ? initial.label
+      : undefined;
+
+  return {
+    id,
+    path,
+    ...(label ? { label } : {}),
+  };
+}
+
+function normalizeFileContextEntries(rawEntries: unknown): FileContextEntry[] {
+  if (!Array.isArray(rawEntries)) {
+    return [];
+  }
+
+  const entries: FileContextEntry[] = [];
+  rawEntries.forEach((raw) => {
+    if (typeof raw === "string") {
+      entries.push(
+        createFileContextEntry({
+          path: raw,
+        }),
+      );
+      return;
+    }
+    if (!raw || typeof raw !== "object") {
+      return;
+    }
+    const candidate = raw as {
+      id?: unknown;
+      path?: unknown;
+      label?: unknown;
+    };
+    const path =
+      typeof candidate.path === "string" ? candidate.path : "";
+    const label = typeof candidate.label === "string" ? candidate.label : undefined;
+    const id =
+      typeof candidate.id === "string" && candidate.id.trim().length > 0
+        ? candidate.id
+        : undefined;
+    entries.push(
+      createFileContextEntry({
+        id,
+        path,
+        label,
+      }),
+    );
+  });
+  return entries;
+}
 
 export function splitMarkdownSections(markdown: string): MarkdownSection[] {
   const lines = markdown.split(/\r?\n/);
@@ -174,11 +240,12 @@ export function parseChecklistItemsFromMarkdown(content: string): ChecklistItem[
   return root.children ?? [];
 }
 
-export function parseFileListFromMarkdown(content: string): string[] {
+export function parseFileListFromMarkdown(content: string): FileContextEntry[] {
   return content
     .split(/\r?\n/)
     .map((line) => line.replace(/^[-*]\s*/, "").trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((path) => createFileContextEntry({ path }));
 }
 
 export function renderChecklistMarkdown(
@@ -207,9 +274,21 @@ export function renderTextareaMarkdown(content: string): string {
   return content.trim();
 }
 
-export function renderFileListMarkdown(files: string[]): string {
-  if (!files.length) return "";
-  return files.map((file) => `- ${file}`).join("\n");
+export function renderFileListMarkdown(files: FileContextEntry[]): string {
+  const lines = files
+    .map((file) => {
+      const path = file.path.trim();
+      const label = file.label?.trim();
+      if (!path && !label) {
+        return null;
+      }
+      if (label && path) {
+        return `- ${label} (${path})`;
+      }
+      return `- ${label ?? path}`;
+    })
+    .filter((line): line is string => Boolean(line));
+  return lines.join("\n");
 }
 
 export function isModuleKind(value: unknown): value is ModuleKind {
@@ -304,13 +383,8 @@ function normalizeModuleConfig(
   }
   if (kind === "fileContext") {
     const filesRaw = (rawConfig as { files?: unknown }).files;
-    const files = Array.isArray(filesRaw)
-      ? (filesRaw as unknown[]).filter(
-          (value): value is string => typeof value === "string" && value.trim().length > 0,
-        )
-      : [];
     return {
-      files,
+      files: normalizeFileContextEntries(filesRaw),
     } satisfies FileContextModule["config"];
   }
   return {} satisfies NotesGroupModule["config"];
@@ -367,7 +441,6 @@ export function normalizeModuleFromYaml(raw: unknown): Module {
       kind,
       section,
       config,
-      draft: "",
       children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
     };
   }
@@ -408,7 +481,6 @@ export function attachSectionsToModules(
         next = {
           ...module,
           config: { files },
-          draft: "",
         };
       }
     }
@@ -490,8 +562,22 @@ export function serializeModulesForYaml(modules: Module[]): SerializedModule[] {
         content: module.config.content,
       };
     } else if (module.kind === "fileContext") {
+      const files = module.config.files
+        .filter((file) => file.path.trim() || (file.label ?? "").trim())
+        .map((file) => {
+          const entry: Record<string, string> = {
+            id: file.id,
+          };
+          if (file.path.trim()) {
+            entry.path = file.path.trim();
+          }
+          if ((file.label ?? "").trim()) {
+            entry.label = (file.label ?? "").trim();
+          }
+          return entry;
+        });
       base.config = {
-        files: module.config.files,
+        files,
       };
     }
 
@@ -558,14 +644,13 @@ export function createTextareaModule(
 
 export function createFileContextModule(
   section = DEFAULT_SECTION_BY_KIND.fileContext,
-  files: string[] = [],
+  files: FileContextEntry[] = [createFileContextEntry()],
 ): FileContextModule {
   return {
     id: generateId(),
     kind: "fileContext",
     section,
     config: { files },
-    draft: "",
   };
 }
 

@@ -3,11 +3,20 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import type { Module } from "./card-modules.logic";
 import { flattenModules } from "./card-modules.tree";
-import type { CommandFocusInsideModulesController } from "@/app/shared/command-focus.controller";
 
 export type ModulesStructureControllerState = {
   currentModuleId: string | null;
   isStructureMode: boolean;
+};
+
+export type ModulesStructureController = {
+  getState: () => ModulesStructureControllerState;
+  toggleStructureMode: () => ModulesStructureControllerState;
+  selectNextModule: () => boolean;
+  selectPreviousModule: () => boolean;
+  swapWithNext: () => boolean;
+  swapWithPrevious: () => boolean;
+  focusCurrentModule: () => boolean;
 };
 
 type ModuleDescriptor = {
@@ -217,7 +226,7 @@ export function useModulesStructureController({
     return nextState;
   }, [assignState, resolveCurrentModuleId]);
 
-  const controller = useMemo<CommandFocusInsideModulesController>(
+  const controller = useMemo<ModulesStructureController>(
     () => ({
       getState: () => stateRef.current,
       toggleStructureMode,

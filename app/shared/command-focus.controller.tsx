@@ -23,7 +23,7 @@ export type CommandFocusInsideCommand =
   | "remove"
   | (string & {});
 
-type CommandFocusKeyboardEvent =
+export type CommandFocusKeyboardEvent =
   | KeyboardEvent
   | ReactKeyboardEvent<HTMLElement>;
 
@@ -34,21 +34,6 @@ type CommandFocusInsideHandler = (
 export type CommandFocusInsideHandlers = Partial<
   Record<CommandFocusInsideCommand, CommandFocusInsideHandler>
 >;
-
-export type CommandFocusInsideModulesState = {
-  currentModuleId: string | null;
-  isStructureMode: boolean;
-};
-
-export type CommandFocusInsideModulesController = {
-  getState: () => CommandFocusInsideModulesState;
-  toggleStructureMode: () => CommandFocusInsideModulesState;
-  selectNextModule: () => boolean;
-  selectPreviousModule: () => boolean;
-  swapWithNext: () => boolean;
-  swapWithPrevious: () => boolean;
-  focusCurrentModule: () => boolean;
-};
 
 type CommandFocusParticipantHandlers = {
   onEnterInside?: () => boolean | void;
@@ -76,6 +61,8 @@ type CommandFocusControllerContextValue = {
   activeScope: CommandFocusScopeId | null;
   activeParticipantId: string | null;
   isInsideParticipant: boolean;
+  focusNextParticipant: () => boolean;
+  focusPreviousParticipant: () => boolean;
   setActiveScope: (scopeId: CommandFocusScopeId | null) => void;
   setActiveParticipant: (
     scopeId: CommandFocusScopeId,
@@ -83,7 +70,6 @@ type CommandFocusControllerContextValue = {
   ) => void;
   enterInside: (participantId?: string) => boolean;
   exitInside: () => boolean;
-  handleKeyDown: (event: CommandFocusKeyboardEvent) => void;
   sendInsideCommand: (
     command: CommandFocusInsideCommand,
     event?: CommandFocusKeyboardEvent
@@ -96,10 +82,6 @@ type CommandFocusControllerContextValue = {
     scopeId: CommandFocusScopeId,
     participantId: string,
     config: Partial<CommandFocusParticipantConfig>
-  ) => void;
-  setInsideModulesController: (
-    scopeId: CommandFocusScopeId,
-    controller: CommandFocusInsideModulesController | null
   ) => void;
 };
 
@@ -125,17 +107,6 @@ export function CommandFocusControllerProvider({
   useEffect(() => {
     participantsRef.current = participantsByScope;
   }, [participantsByScope]);
-  const insideModulesControllersRef = useRef<
-    Map<CommandFocusScopeId, CommandFocusInsideModulesController>
-  >(new Map());
-  const isMacPlatform = useMemo(() => {
-    if (typeof navigator === "undefined") {
-      return false;
-    }
-    const platform = navigator.userAgentData?.platform ?? navigator.platform ?? "";
-    return /mac|iphone|ipad|ipod/i.test(platform);
-  }, []);
-
   const getSortedParticipants = useCallback(
     (scopeId: CommandFocusScopeId): ParticipantRecord[] => {
       const scope = participantsRef.current.get(scopeId);
@@ -235,20 +206,6 @@ export function CommandFocusControllerProvider({
         next.set(scopeId, updatedScope);
         return next;
       });
-    },
-    []
-  );
-
-  const setInsideModulesController = useCallback(
-    (
-      scopeId: CommandFocusScopeId,
-      controller: CommandFocusInsideModulesController | null
-    ) => {
-      if (!controller) {
-        insideModulesControllersRef.current.delete(scopeId);
-        return;
-      }
-      insideModulesControllersRef.current.set(scopeId, controller);
     },
     []
   );
@@ -409,234 +366,15 @@ export function CommandFocusControllerProvider({
     ]
   );
 
-  const handleKeyDown = useCallback(
-    (event: CommandFocusKeyboardEvent) => {
-      if (!activeScope) {
-        return;
-      }
-      console.groupCollapsed("[CommandFocus] handleKeyDown", {
-        key: event.key,
-        scopeId: activeScope,
-        defaultPrevented: event.defaultPrevented,
-        altKey: event.altKey,
-        ctrlKey: event.ctrlKey,
-        metaKey: event.metaKey,
-        shiftKey: event.shiftKey,
-        target: event.target,
-      });
-      try {
-        const insideModulesController =
-          insideModulesControllersRef.current.get(activeScope) ?? null;
-        const structureState = insideModulesController?.getState();
-        const previousStructureMode =
-          structureState?.isStructureMode ?? false;
-        const normalizedKey =
-          typeof event.key === "string" ? event.key.toLowerCase() : "";
-        const eventTarget = event.target;
-        const isTargetInScope =
-          eventTarget instanceof HTMLElement &&
-          Boolean(
-            eventTarget.closest(`[data-command-scope="${activeScope}"]`)
-          );
-
-        const macShortcut = event.metaKey;
-        const ctrlShortcut = !isMacPlatform && event.ctrlKey;
-        if (
-          insideModulesController &&
-          normalizedKey === "ù" &&
-          (macShortcut || ctrlShortcut)
-        ) {
-          const comboLabel = macShortcut ? "Cmd+ù" : "Ctrl+ù";
-          console.log(`[CommandFocus] keyDown: ${comboLabel} (toggle structure mode)`, {
-            scopeId: activeScope,
-          });
-          event.preventDefault();
-          const nextState = insideModulesController.toggleStructureMode();
-          console.log("[CommandFocus] structure mode state", {
-            scopeId: activeScope,
-            previousMode: previousStructureMode,
-            nextMode: nextState.isStructureMode,
-            currentModuleId: nextState.currentModuleId,
-          });
-          if (nextState.isStructureMode) {
-            exitInside();
-          } else {
-            const entered = enterInside(nextState.currentModuleId ?? undefined);
-            if (!entered) {
-              insideModulesController.focusCurrentModule();
-            }
-          }
-          return;
-        }
-
-        const isStructureModeActive =
-          Boolean(structureState?.isStructureMode) && Boolean(insideModulesController);
-
-        if (isStructureModeActive && insideModulesController) {
-          const hasStructureModifier = event.ctrlKey || event.metaKey;
-          if (!hasStructureModifier) {
-            return;
-          }
-          const consumeStructureEvent = (reason: string) => {
-            console.log("[CommandFocus] structure-mode event", reason, {
-              currentModuleId: structureState?.currentModuleId,
-            });
-            event.preventDefault();
-            const maybeNative = event as KeyboardEvent;
-            if (typeof maybeNative.stopImmediatePropagation === "function") {
-              maybeNative.stopImmediatePropagation();
-            } else if ("stopPropagation" in event) {
-              event.stopPropagation();
-            }
-          };
-          if (event.key === "ArrowDown") {
-            if (event.shiftKey) {
-              consumeStructureEvent("swap next");
-              insideModulesController.swapWithNext();
-            } else {
-              consumeStructureEvent("select next");
-              insideModulesController.selectNextModule();
-            }
-            return;
-          }
-          if (event.key === "ArrowUp") {
-            if (event.shiftKey) {
-              consumeStructureEvent("swap previous");
-              insideModulesController.swapWithPrevious();
-            } else {
-              consumeStructureEvent("select previous");
-              insideModulesController.selectPreviousModule();
-            }
-            return;
-          }
-        }
-
-        if (!isTargetInScope) {
-          console.log("[CommandFocus] Event target outside scope, ignore.");
-          return;
-        }
-
-        if (event.defaultPrevented) {
-          console.log("[CommandFocus] Event already prevented, abort.");
-          return;
-        }
-
-        if (event.altKey || event.metaKey || event.ctrlKey) {
-          console.log("[CommandFocus] Modifier pressed, ignore.");
-          return;
-        }
-
-        if (!isInsideParticipant) {
-          if (event.key === "ArrowDown") {
-            console.log(
-              "[CommandFocus] keyDown: ArrowDown (selectNeighbor down)"
-            );
-            const handled = selectNeighbor(1);
-            if (handled) {
-              event.preventDefault();
-            }
-            return;
-          }
-          if (event.key === "ArrowUp") {
-            console.log("[CommandFocus] keyDown: ArrowUp (selectNeighbor up)");
-            const handled = selectNeighbor(-1);
-            if (handled) {
-              event.preventDefault();
-            }
-            return;
-          }
-          if (event.key === "Enter" || event.key === " ") {
-            console.log("[CommandFocus] keyDown: Enter/Space (enterInside)");
-            const entered = enterInside();
-            if (entered) {
-              event.preventDefault();
-            }
-            return;
-          }
-          if (event.key === "Delete") {
-            console.log("[CommandFocus] keyDown: Delete (remove participant)");
-            const participant = getParticipant(activeScope, activeParticipantId);
-            if (participant?.handlers?.onRemove) {
-              participant.handlers.onRemove();
-              event.preventDefault();
-            }
-          }
-          return;
-        }
-
-        if (event.key === "Escape") {
-          console.log("[CommandFocus] keyDown: Escape (exitInside)");
-          const exited = exitInside();
-          if (exited) {
-            event.preventDefault();
-          }
-          return;
-        }
-
-        if (event.key === "ArrowDown") {
-          console.log("[CommandFocus] keyDown: ArrowDown (move-down)");
-          sendInsideCommand("move-down", event);
-          event.preventDefault();
-          return;
-        }
-        if (event.key === "ArrowUp") {
-          console.log("[CommandFocus] keyDown: ArrowUp (move-up)");
-          sendInsideCommand("move-up", event);
-          event.preventDefault();
-          return;
-        }
-        if (event.key === "Enter" && !event.shiftKey) {
-          console.log("[CommandFocus] keyDown: Enter (insert-after)");
-          const handled = sendInsideCommand("insert-after", event);
-          if (handled) {
-            event.preventDefault();
-          }
-          return;
-        }
-        if (event.key === "Tab") {
-          const command = event.shiftKey ? "outdent" : "indent";
-          console.log("[CommandFocus] keyDown: Tab", {
-            shiftKey: event.shiftKey,
-            command,
-          });
-          const handled = event.shiftKey
-            ? sendInsideCommand("outdent", event)
-            : sendInsideCommand("indent", event);
-          if (handled) {
-            event.preventDefault();
-          }
-          return;
-        }
-        if (event.key === " " || event.code === "Space") {
-          console.log("[CommandFocus] keyDown: Space (toggle)");
-          sendInsideCommand("toggle", event);
-          event.preventDefault();
-          return;
-        }
-        if (event.key === "Backspace" || event.key === "Delete") {
-          console.log("[CommandFocus] keyDown: Backspace/Delete (remove)");
-          const handled = sendInsideCommand("remove", event);
-          if (handled) {
-            event.preventDefault();
-          }
-        }
-      } finally {
-        console.groupEnd();
-      }
-    },
-    [
-      activeParticipantId,
-      activeScope,
-      enterInside,
-      exitInside,
-      getParticipant,
-      isInsideParticipant,
-      selectNeighbor,
-      isMacPlatform,
-      sendInsideCommand,
-    ]
+  const focusNextParticipant = useCallback(
+    () => selectNeighbor(1),
+    [selectNeighbor]
   );
 
+  const focusPreviousParticipant = useCallback(
+    () => selectNeighbor(-1),
+    [selectNeighbor]
+  );
 
   useEffect(() => {
     if (!activeScope) {
@@ -655,39 +393,30 @@ export function CommandFocusControllerProvider({
     }
   }, [activeScope, activeParticipantId, resolveParticipantId]);
 
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      handleKeyDown(event as unknown as CommandFocusKeyboardEvent);
-    };
-    window.addEventListener("keydown", listener, true);
-    return () => {
-      window.removeEventListener("keydown", listener, true);
-    };
-  }, [handleKeyDown]);
   const value = useMemo(
     () => ({
       activeScope,
       activeParticipantId,
       isInsideParticipant,
+      focusNextParticipant,
+      focusPreviousParticipant,
       setActiveScope,
       setActiveParticipant,
       enterInside,
       exitInside,
-      handleKeyDown,
       sendInsideCommand,
       registerParticipant,
       updateParticipant,
-      setInsideModulesController,
     }),
     [
       activeScope,
       activeParticipantId,
       enterInside,
       exitInside,
-      handleKeyDown,
+      focusNextParticipant,
+      focusPreviousParticipant,
       isInsideParticipant,
       registerParticipant,
-      setInsideModulesController,
       sendInsideCommand,
       setActiveParticipant,
       setActiveScope,
@@ -716,25 +445,31 @@ export function useCommandFocusParticipant(
   scopeId: CommandFocusScopeId,
   config: CommandFocusParticipantConfig
 ) {
-  const controller = useCommandFocusController();
+  const {
+    registerParticipant,
+    updateParticipant,
+    activeScope,
+    activeParticipantId,
+    isInsideParticipant,
+  } = useCommandFocusController();
   const { id, order, type, handlers } = config;
 
   useEffect(
     () =>
-      controller.registerParticipant(scopeId, {
+      registerParticipant(scopeId, {
         id,
         order: 0,
       }),
-    [controller, scopeId, id]
+    [registerParticipant, scopeId, id]
   );
 
   useEffect(() => {
-    controller.updateParticipant(scopeId, id, { order, type, handlers });
-  }, [controller, scopeId, id, order, type, handlers]);
+    updateParticipant(scopeId, id, { order, type, handlers });
+  }, [updateParticipant, scopeId, id, order, type, handlers]);
 
   const isActive =
-    controller.activeScope === scopeId && controller.activeParticipantId === id;
-  const isInside = isActive && controller.isInsideParticipant;
+    activeScope === scopeId && activeParticipantId === id;
+  const isInside = isActive && isInsideParticipant;
 
   return { isActive, isInside };
 }

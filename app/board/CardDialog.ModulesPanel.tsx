@@ -11,12 +11,11 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import type { DragEvent, JSX, KeyboardEvent } from "react";
+import type { DragEvent, JSX, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChecklistItem,
   ChecklistModule,
-  FileContextModule,
   Module,
 } from "./card-modules.logic";
 import { MODULE_TYPE_LABELS } from "./card-modules.logic";
@@ -36,9 +35,16 @@ type ChecklistHandlers = {
 };
 
 type FileContextHandlers = {
-  onDraftChange: (moduleId: string, value: string) => void;
-  onAddLink: (moduleId: string) => void;
-  onRemoveLink: (moduleId: string, alias: string) => void;
+  onFileChange: (
+    moduleId: string,
+    fileId: string,
+    update: {
+      path?: string;
+      label?: string;
+    },
+  ) => void;
+  onAddFile: (moduleId: string) => void;
+  onRemoveFile: (moduleId: string, fileId: string) => void;
 };
 
 type ModulesPanelProps = {
@@ -49,6 +55,7 @@ type ModulesPanelProps = {
   structureSelectionId: string | null;
   onRequestEmptyCleanup: (moduleId: string | null) => void;
   onKeepModuleAlive: (moduleId: string | null) => void;
+  onModuleInteractionChange: (moduleId: string, isActive: boolean) => void;
   commandScopeId: string;
   disabled: boolean;
   registerModuleRef: (moduleId: string, node: HTMLDivElement | null) => void;
@@ -90,6 +97,7 @@ export function ModulesPanel({
   structureSelectionId,
   onRequestEmptyCleanup,
   onKeepModuleAlive,
+  onModuleInteractionChange,
   commandScopeId,
   disabled,
   registerModuleRef,
@@ -503,6 +511,7 @@ export function ModulesPanel({
         structureSelectionId={structureSelectionId}
         onRequestEmptyCleanup={onRequestEmptyCleanup}
         onKeepModuleAlive={onKeepModuleAlive}
+        onModuleInteractionChange={onModuleInteractionChange}
       />
     ));
   };
@@ -577,6 +586,7 @@ type ModuleCardProps = {
   structureSelectionId: string | null;
   onRequestEmptyCleanup: (moduleId: string | null) => void;
   onKeepModuleAlive: (moduleId: string | null) => void;
+  onModuleInteractionChange: (moduleId: string, isActive: boolean) => void;
   disabled: boolean;
   registerModuleRef: (moduleId: string, node: HTMLDivElement | null) => void;
   focusModuleContainer: (moduleId: string | null) => void;
@@ -623,6 +633,7 @@ function ModuleCard({
   structureSelectionId,
   onRequestEmptyCleanup,
   onKeepModuleAlive,
+  onModuleInteractionChange,
   disabled,
   registerModuleRef,
   focusModuleContainer,
@@ -656,6 +667,219 @@ function ModuleCard({
     requestItemFocus,
   });
 
+  return (
+    <ModuleCardShell
+      moduleEntry={moduleEntry}
+      depth={depth}
+      order={order}
+      scopeId={scopeId}
+      isStructureMode={isStructureMode}
+      structureSelectionId={structureSelectionId}
+      onRequestEmptyCleanup={onRequestEmptyCleanup}
+      onKeepModuleAlive={onKeepModuleAlive}
+      onModuleInteractionChange={onModuleInteractionChange}
+      disabled={disabled}
+      registerModuleRef={registerModuleRef}
+      focusModuleContainer={focusModuleContainer}
+      focusFirstInteractiveElement={focusFirstInteractiveElement}
+      onModuleClick={onModuleClick}
+      onModuleFocus={onModuleFocus}
+      onModuleDragStart={onModuleDragStart}
+      onModuleDragOver={onModuleDragOver}
+      onModuleDrop={onModuleDrop}
+      onModuleDragEnd={onModuleDragEnd}
+      onMoveModule={onMoveModule}
+      onRemoveModule={onRemoveModule}
+      onModuleSectionChange={onModuleSectionChange}
+      insideHandlers={insideHandlers}
+    >
+      {({ isInside }) => (
+        <>
+          {moduleEntry.kind === "checklist" &&
+            renderChecklistItems(moduleEntry as ChecklistModule, isInside)}
+
+          {moduleEntry.kind === "textarea" && (
+            <div className="mt-3">
+              <textarea
+                className="min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                placeholder="Ajoute du contenu..."
+                value={moduleEntry.config.content}
+                onChange={(event) =>
+                  onTextareaChange(moduleEntry.id, event.target.value)
+                }
+                disabled={disabled}
+              />
+            </div>
+          )}
+
+          {moduleEntry.kind === "fileContext" && (
+            <div className="mt-3 space-y-3">
+              {moduleEntry.config.files.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Aucun fichier lié pour le moment.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {moduleEntry.config.files.map((file, index) => {
+                    const pathInputId = `${moduleEntry.id}-${file.id}-path`;
+                    const labelInputId = `${moduleEntry.id}-${file.id}-label`;
+                    return (
+                      <div
+                        key={file.id}
+                        className="rounded border px-3 py-2 shadow-sm"
+                      >
+                        <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span className="font-medium">
+                            Fichier {index + 1}
+                          </span>
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
+                            onClick={() =>
+                              fileContextHandlers.onRemoveFile(
+                                moduleEntry.id,
+                                file.id
+                              )
+                            }
+                            disabled={disabled}
+                          >
+                            <Trash2Icon className="h-3.5 w-3.5" />
+                            Retirer
+                          </button>
+                        </div>
+                        <div className="space-y-3">
+                          <div className="space-y-1">
+                            <label
+                              className="text-xs font-medium text-muted-foreground"
+                              htmlFor={pathInputId}
+                            >
+                              Chemin ou référence
+                            </label>
+                            <input
+                              id={pathInputId}
+                              type="text"
+                              className="w-full rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                              placeholder="@app/board/page.tsx"
+                              value={file.path}
+                              onChange={(event) =>
+                                fileContextHandlers.onFileChange(
+                                  moduleEntry.id,
+                                  file.id,
+                                  { path: event.target.value }
+                                )
+                              }
+                              disabled={disabled}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label
+                              className="text-xs font-medium text-muted-foreground"
+                              htmlFor={labelInputId}
+                            >
+                              Label (optionnel)
+                            </label>
+                            <input
+                              id={labelInputId}
+                              type="text"
+                              className="w-full rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                              placeholder="Documentation, design, etc."
+                              value={file.label ?? ""}
+                              onChange={(event) =>
+                                fileContextHandlers.onFileChange(
+                                  moduleEntry.id,
+                                  file.id,
+                                  { label: event.target.value }
+                                )
+                              }
+                              disabled={disabled}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                type="button"
+                className="inline-flex items-center gap-2 rounded border px-3 py-1 text-sm font-medium text-primary hover:bg-primary/5 disabled:opacity-50"
+                onClick={() => fileContextHandlers.onAddFile(moduleEntry.id)}
+                disabled={disabled}
+              >
+                <PlusIcon className="h-4 w-4" />
+                Ajouter un fichier
+              </button>
+            </div>
+          )}
+
+          {moduleEntry.kind === "notesGroup" &&
+            moduleEntry.children?.length > 0 && (
+              <div className="mt-3 space-y-3 border-l pl-3">
+                {renderChildren(moduleEntry.children)}
+              </div>
+            )}
+        </>
+      )}
+    </ModuleCardShell>
+  );
+}
+
+type ModuleCardShellProps = {
+  moduleEntry: Module;
+  depth: number;
+  order: number;
+  scopeId: string;
+  isStructureMode: boolean;
+  structureSelectionId: string | null;
+  onRequestEmptyCleanup: (moduleId: string | null) => void;
+  onKeepModuleAlive: (moduleId: string | null) => void;
+  onModuleInteractionChange: (moduleId: string, isActive: boolean) => void;
+  disabled: boolean;
+  registerModuleRef: (moduleId: string, node: HTMLDivElement | null) => void;
+  focusModuleContainer: (moduleId: string | null) => void;
+  focusFirstInteractiveElement: (moduleId: string | null) => boolean;
+  onModuleClick: (moduleId: string) => void;
+  onModuleFocus: (moduleId: string) => void;
+  onModuleDragStart: (moduleId: string) => void;
+  onModuleDragOver: (
+    event: DragEvent<HTMLDivElement>,
+    moduleId: string
+  ) => void;
+  onModuleDrop: (moduleId: string) => void;
+  onModuleDragEnd: () => void;
+  onMoveModule: (moduleId: string, direction: -1 | 1) => void;
+  onRemoveModule: (moduleId: string) => void;
+  onModuleSectionChange: (moduleId: string, section: string) => void;
+  insideHandlers?: CommandFocusInsideHandlers;
+  children: (context: { isInside: boolean }) => ReactNode;
+};
+
+function ModuleCardShell({
+  moduleEntry,
+  depth,
+  order,
+  scopeId,
+  isStructureMode,
+  structureSelectionId,
+  onRequestEmptyCleanup,
+  onKeepModuleAlive,
+  onModuleInteractionChange,
+  disabled,
+  registerModuleRef,
+  focusModuleContainer,
+  focusFirstInteractiveElement,
+  onModuleClick,
+  onModuleFocus,
+  onModuleDragStart,
+  onModuleDragOver,
+  onModuleDrop,
+  onModuleDragEnd,
+  onMoveModule,
+  onRemoveModule,
+  onModuleSectionChange,
+  insideHandlers,
+  children,
+}: ModuleCardShellProps) {
   const participantHandlers = useMemo(
     () => ({
       onEnterInside: () => {
@@ -675,27 +899,27 @@ function ModuleCard({
       insideHandlers,
       moduleEntry.id,
       onKeepModuleAlive,
-      onRequestEmptyCleanup,
       onRemoveModule,
+      onRequestEmptyCleanup,
     ]
   );
 
-  const participantConfig = useMemo(
-    () => ({
-      id: moduleEntry.id,
-      order,
-      type: moduleEntry.kind,
-      handlers: participantHandlers,
-    }),
-    [moduleEntry.id, moduleEntry.kind, order, participantHandlers]
-  );
-
-  const { isActive, isInside } = useCommandFocusParticipant(
-    scopeId,
-    participantConfig
-  );
+  const { isActive, isInside } = useCommandFocusParticipant(scopeId, {
+    id: moduleEntry.id,
+    order,
+    type: moduleEntry.kind,
+    handlers: participantHandlers,
+  });
+  useEffect(() => {
+    console.log("[CF-Module] participant", {
+      scopeId,
+      moduleId: moduleEntry.id,
+      isActive,
+      isInside,
+    });
+  }, [isActive, isInside, moduleEntry.id, scopeId]);
   const isStructureSelected =
-    isStructureMode && structureSelectionId === moduleEntry.id; // Structure-mode ring
+    isStructureMode && structureSelectionId === moduleEntry.id;
 
   return (
     <div
@@ -710,6 +934,14 @@ function ModuleCard({
       aria-selected={isActive}
       onClick={() => onModuleClick(moduleEntry.id)}
       onFocus={() => onModuleFocus(moduleEntry.id)}
+      onFocusCapture={() => onModuleInteractionChange(moduleEntry.id, true)}
+      onBlurCapture={(event) => {
+        const nextTarget = event.relatedTarget as Node | null;
+        if (nextTarget && event.currentTarget.contains(nextTarget)) {
+          return;
+        }
+        onModuleInteractionChange(moduleEntry.id, false);
+      }}
       draggable={isActive}
       onDragStart={() => onModuleDragStart(moduleEntry.id)}
       onDragOver={(event) => onModuleDragOver(event, moduleEntry.id)}
@@ -781,86 +1013,7 @@ function ModuleCard({
         </div>
       </div>
 
-      {moduleEntry.kind === "checklist" &&
-        renderChecklistItems(moduleEntry as ChecklistModule, isInside)}
-
-      {moduleEntry.kind === "textarea" && (
-        <div className="mt-3">
-          <textarea
-            className="min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-            placeholder="Ajoute du contenu..."
-            value={moduleEntry.config.content}
-            onChange={(event) =>
-              onTextareaChange(moduleEntry.id, event.target.value)
-            }
-            disabled={disabled}
-          />
-        </div>
-      )}
-
-      {moduleEntry.kind === "fileContext" && (
-        <div className="mt-3 space-y-2">
-          {moduleEntry.config.files.length === 0 ? (
-            <p className="text-xs text-muted-foreground">Aucun fichier lié.</p>
-          ) : (
-            <ul className="space-y-1 text-sm">
-              {moduleEntry.config.files.map((file) => (
-                <li
-                  key={file}
-                  className="flex items-center justify-between gap-2 rounded border px-2 py-1"
-                >
-                  <span className="font-mono text-xs">{file}</span>
-                  <button
-                    type="button"
-                    className="text-xs text-muted-foreground hover:text-destructive"
-                    onClick={() =>
-                      fileContextHandlers.onRemoveLink(moduleEntry.id, file)
-                    }
-                  >
-                    Retirer
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="text"
-              className="flex-1 rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-              placeholder="@app/board/page.tsx"
-              value={(moduleEntry as FileContextModule).draft ?? ""}
-              onChange={(event) =>
-                fileContextHandlers.onDraftChange(
-                  moduleEntry.id,
-                  event.target.value
-                )
-              }
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  fileContextHandlers.onAddLink(moduleEntry.id);
-                }
-              }}
-              disabled={disabled}
-            />
-            <button
-              type="button"
-              className="rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground disabled:opacity-50"
-              onClick={() => fileContextHandlers.onAddLink(moduleEntry.id)}
-              disabled={disabled}
-            >
-              Ajouter
-            </button>
-          </div>
-        </div>
-      )}
-
-      {moduleEntry.kind === "notesGroup" &&
-        moduleEntry.children?.length > 0 && (
-          <div className="mt-3 space-y-3 border-l pl-3">
-            {renderChildren(moduleEntry.children)}
-          </div>
-        )}
+      {children({ isInside })}
     </div>
   );
 }

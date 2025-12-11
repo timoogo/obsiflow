@@ -1,3 +1,8 @@
+"use client";
+
+import { useCallback } from "react";
+
+import { useCommandFocusController, useCommandFocusParticipant } from "@/app/shared/command-focus.controller";
 import type { BoardDTO } from "@/lib/vault/types";
 import NodePreview from "./NodePreview";
 import {
@@ -26,6 +31,7 @@ type ColumnView = BoardDTO["columns"][string] & {
 export type BoardColumnsProps = {
   columns: ColumnView[];
   flatNodes: CardView[];
+  commandScopeId: string;
   onOpenCard: (card: CardView) => void;
   onMoveCard: (card: CardView, targetColumnId: string) => void | Promise<void>;
   onDeleteCard: (card: CardView) => void | Promise<void>;
@@ -41,6 +47,9 @@ type BoardCardProps = {
   card: CardView;
   columns: ColumnView[];
   currentColumnId: string;
+  scopeId: string;
+  order: number;
+  onCommandFocus: (cardId: string) => void;
   onOpenCard: (card: CardView) => void;
   onMoveCard: (card: CardView, targetColumnId: string) => void | Promise<void>;
   onDeleteCard: (card: CardView) => void | Promise<void>;
@@ -53,6 +62,9 @@ function BoardCard({
   card,
   columns,
   currentColumnId,
+  scopeId,
+  order,
+  onCommandFocus,
   onOpenCard,
   onMoveCard,
   onDeleteCard,
@@ -62,13 +74,25 @@ function BoardCard({
 }: BoardCardProps) {
   const moveTargets = columns.filter((column) => column.id !== currentColumnId);
   const disabled = Boolean(isBusy);
+  const { isActive } = useCommandFocusParticipant(scopeId, {
+    id: card.id,
+    order,
+  });
+
+  const handleCommandFocus = useCallback(() => {
+    onCommandFocus(card.id);
+  }, [card.id, onCommandFocus]);
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <article
-          className="rounded-md border bg-background p-3 text-sm shadow-sm transition hover:border-primary"
+          className={`rounded-md border bg-background p-3 text-sm shadow-sm transition ${
+            isActive ? "border-primary ring-2 ring-primary/40" : "hover:border-primary"
+          }`}
+          tabIndex={isActive ? 0 : -1}
           onDoubleClick={() => {
+            handleCommandFocus();
             onCardFocus?.(card, currentColumnId);
             logToExternal(
               "BOARD_ACTION",
@@ -77,6 +101,8 @@ function BoardCard({
             );
             onOpenCard(card);
           }}
+          onClick={handleCommandFocus}
+          onFocus={handleCommandFocus}
         >
           <p className="font-medium leading-tight">{card.displayTitle}</p>
           {card.previewText && (
@@ -92,6 +118,7 @@ function BoardCard({
           disabled={disabled}
           onSelect={(event) => {
             event.preventDefault();
+            handleCommandFocus();
             onCardFocus?.(card, currentColumnId);
             logToExternal(
               "BOARD_ACTION",
@@ -108,6 +135,7 @@ function BoardCard({
           disabled={disabled}
           onSelect={(event) => {
             event.preventDefault();
+            handleCommandFocus();
             onCardFocus?.(card, currentColumnId);
             logToExternal(
               "BOARD_ACTION",
@@ -133,6 +161,7 @@ function BoardCard({
                   disabled={disabled}
                   onSelect={(event) => {
                     event.preventDefault();
+                    handleCommandFocus();
                     onCardFocus?.(card, currentColumnId);
                     logToExternal(
                       "BOARD_ACTION",
@@ -155,6 +184,7 @@ function BoardCard({
           disabled={disabled}
           onSelect={(event) => {
             event.preventDefault();
+            handleCommandFocus();
             onCardFocus?.(card, currentColumnId);
             logToExternal(
               "BOARD_ACTION",
@@ -174,6 +204,7 @@ function BoardCard({
 export default function BoardColumns({
   columns,
   flatNodes,
+  commandScopeId,
   onOpenCard,
   onMoveCard,
   onDeleteCard,
@@ -186,9 +217,25 @@ export default function BoardColumns({
 }: BoardColumnsProps) {
   // TODO: remplace par ton vrai état de preview
   const previewNodeId: string | null = null;
+  const { setActiveScope, setActiveParticipant, exitInside } =
+    useCommandFocusController();
+
+  const handleCommandFocus = useCallback(
+    (cardId: string) => {
+      exitInside();
+      setActiveScope(commandScopeId);
+      setActiveParticipant(commandScopeId, cardId);
+    },
+    [commandScopeId, exitInside, setActiveParticipant, setActiveScope]
+  );
+
+  let participantOrder = 0;
 
   return (
-    <div className="flex flex-1 gap-4 overflow-x-auto p-4">
+    <div
+      className="flex flex-1 gap-4 overflow-x-auto p-4"
+      data-command-scope={commandScopeId}
+    >
       {columns.map((column) => (
         <ContextMenu key={column.id}>
           <ContextMenuTrigger asChild>
@@ -211,6 +258,9 @@ export default function BoardColumns({
                       card={card}
                       columns={columns}
                       currentColumnId={column.id}
+                      scopeId={commandScopeId}
+                      order={participantOrder++}
+                      onCommandFocus={handleCommandFocus}
                       onOpenCard={onOpenCard}
                       onMoveCard={onMoveCard}
                       onDeleteCard={onDeleteCard}

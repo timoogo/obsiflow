@@ -6,6 +6,7 @@ import type {
 } from "./card-modules.logic";
 import {
   createChecklistModule,
+  createFileContextEntry,
   createFileContextModule,
   createMeetingNotesModule,
   createTextareaModule,
@@ -258,43 +259,81 @@ export function useCardModules() {
     });
   }, []);
 
-  const handleFileContextDraftChange = useCallback((moduleId: string, value: string) => {
-    setModules((prev) => {
-      const result = updateModuleTree(prev, moduleId, (module) => {
-        if (module.kind !== "fileContext") return module;
-        return { ...module, draft: value };
+  const handleFileContextChange = useCallback(
+    (
+      moduleId: string,
+      fileId: string,
+      update: Partial<{
+        path: string;
+        label: string;
+      }>,
+    ) => {
+      setModules((prev) => {
+        const result = updateModuleTree(prev, moduleId, (module) => {
+          if (module.kind !== "fileContext") return module;
+          const index = module.config.files.findIndex((entry) => entry.id === fileId);
+          if (index === -1) {
+            return module;
+          }
+          const target = module.config.files[index];
+          let changed = false;
+          const nextEntry = { ...target };
+          if (Object.prototype.hasOwnProperty.call(update, "path")) {
+            const nextPath = (update.path ?? "").replace(/\r?\n/g, "");
+            if (nextPath !== target.path) {
+              nextEntry.path = nextPath;
+              changed = true;
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(update, "label")) {
+            const nextLabel = (update.label ?? "").replace(/\r?\n/g, "");
+            if ((target.label ?? "") !== nextLabel) {
+              nextEntry.label = nextLabel;
+              changed = true;
+            }
+          }
+          if (!changed) {
+            return module;
+          }
+          const files = [...module.config.files];
+          files[index] = nextEntry;
+          return {
+            ...module,
+            config: { files },
+          };
+        });
+        return result.changed ? result.modules : prev;
       });
-      return result.changed ? result.modules : prev;
-    });
-  }, []);
+    },
+    [],
+  );
 
-  const handleFileContextAddLink = useCallback((moduleId: string) => {
-    setModules((prev) => {
-      const result = updateModuleTree(prev, moduleId, (module) => {
-        if (module.kind !== "fileContext") return module;
-        const alias = (module.draft ?? "").trim();
-        if (!alias || module.config.files.includes(alias)) {
-          return { ...module, draft: "" };
-        }
-        return {
-          ...module,
-          config: { files: [...module.config.files, alias] },
-          draft: "",
-        };
-      });
-      return result.changed ? result.modules : prev;
-    });
-  }, []);
-
-  const handleFileContextRemoveLink = useCallback((moduleId: string, alias: string) => {
+  const handleFileContextAddFile = useCallback((moduleId: string) => {
     setModules((prev) => {
       const result = updateModuleTree(prev, moduleId, (module) => {
         if (module.kind !== "fileContext") return module;
         return {
           ...module,
           config: {
-            files: module.config.files.filter((entry) => entry !== alias),
+            files: [...module.config.files, createFileContextEntry()],
           },
+        };
+      });
+      return result.changed ? result.modules : prev;
+    });
+  }, []);
+
+  const handleFileContextRemoveFile = useCallback((moduleId: string, fileId: string) => {
+    setModules((prev) => {
+      const result = updateModuleTree(prev, moduleId, (module) => {
+        if (module.kind !== "fileContext") return module;
+        const files = module.config.files.filter((entry) => entry.id !== fileId);
+        if (files.length === module.config.files.length) {
+          return module;
+        }
+        return {
+          ...module,
+          config: { files },
         };
       });
       return result.changed ? result.modules : prev;
@@ -354,9 +393,9 @@ export function useCardModules() {
     handleChecklistOutdentItem,
     handleChecklistItemLabelChange,
     handleTextareaChange,
-    handleFileContextDraftChange,
-    handleFileContextAddLink,
-    handleFileContextRemoveLink,
+    handleFileContextChange,
+    handleFileContextAddFile,
+    handleFileContextRemoveFile,
     handleModuleDragStart,
     handleModuleDragOver,
     handleModuleDrop,

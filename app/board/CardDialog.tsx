@@ -1,11 +1,15 @@
 "use client";
 
 import { useCommandFocusController } from "@/app/shared/command-focus.controller";
+import {
+  type CommandScopeShortcutMap,
+  useCommandScopeShortcuts,
+} from "@/app/shared/command-shortcut.router";
 import { CardActionHandlers } from "@/command/command.types";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 import { useCommandCenterStore } from "@/store/command-center.store";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Card,
   ChecklistModule,
@@ -20,20 +24,9 @@ import { SaveTemplateDialog } from "./SaveTemplateDialog";
 import { useCardModules } from "./useCardModules";
 import { useCardSaving } from "./useCardSaving";
 import { useModulesStructureController } from "./useModulesStructureController";
+import { useModuleAutoCleanup } from "./useModuleAutoCleanup";
 
 const CARD_DIALOG_SCOPE = "card-dialog-modules";
-const MODULE_FRESH_DURATION_MS = 4000;
-const MODULE_CLEANUP_DELAY_MS = 1200;
-
-const isModuleEmpty = (module: Module): boolean => {
-  if (module.kind === "textarea") {
-    return !module.config.content.trim();
-  }
-  if (module.kind === "checklist") {
-    return module.config.items.length === 0;
-  }
-  return false;
-};
 
 export type CardDialogProps = {
   open: boolean;
@@ -104,9 +97,9 @@ export function CardDialog({
     handleChecklistRemoveItem,
     handleChecklistItemLabelChange,
     handleTextareaChange,
-    handleFileContextDraftChange,
-    handleFileContextAddLink,
-    handleFileContextRemoveLink,
+    handleFileContextChange,
+    handleFileContextAddFile,
+    handleFileContextRemoveFile,
     handleModuleDragStart,
     handleModuleDragOver,
     handleModuleDrop: baseHandleModuleDrop,
@@ -164,8 +157,19 @@ export function CardDialog({
     setActiveParticipant,
     enterInside,
     exitInside,
-    setInsideModulesController,
   } = useCommandFocusController();
+  const setActiveScopeRef = useRef(setActiveScope);
+  const setActiveParticipantRef = useRef(setActiveParticipant);
+  const exitInsideRef = useRef(exitInside);
+  useEffect(() => {
+    setActiveScopeRef.current = setActiveScope;
+  }, [setActiveScope]);
+  useEffect(() => {
+    setActiveParticipantRef.current = setActiveParticipant;
+  }, [setActiveParticipant]);
+  useEffect(() => {
+    exitInsideRef.current = exitInside;
+  }, [exitInside]);
 
   const isCardScopeActive = activeScope === CARD_DIALOG_SCOPE;
   const selectedModuleId = isCardScopeActive ? activeParticipantId : null; // Editable selection
@@ -180,13 +184,6 @@ export function CardDialog({
       focusFirstInteractiveElement,
       resetKey: card?.id ?? null,
     }); // Structure-mode navigation state
-
-  useEffect(() => {
-    setInsideModulesController(CARD_DIALOG_SCOPE, structureController);
-    return () => {
-      setInsideModulesController(CARD_DIALOG_SCOPE, null);
-    };
-  }, [setInsideModulesController, structureController]);
 
   const handleStructureModeRequest = useCallback(
     (nextEnabled: boolean) => {
@@ -258,160 +255,71 @@ export function CardDialog({
     ]
   );
 
-  const cleanupTimersRef = useRef<
-    Map<string, ReturnType<typeof setTimeout>>
-  >(new Map());
-  const freshUntilRef = useRef<Map<string, number>>(new Map());
-  const modulesRef = useRef(modules);
-  const selectedModuleRef = useRef<string | null>(selectedModuleId);
-  const structureModeRef = useRef(structureState.isStructureMode);
-  const previousSelectedModuleRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    modulesRef.current = modules;
-  }, [modules]);
-
-  useEffect(() => {
-    selectedModuleRef.current = selectedModuleId;
-  }, [selectedModuleId]);
-
-  useEffect(() => {
-    structureModeRef.current = structureState.isStructureMode;
-    if (structureState.isStructureMode) {
-      cleanupTimersRef.current.forEach((timeoutId) => {
-        clearTimeout(timeoutId);
-      });
-      cleanupTimersRef.current.clear();
-    }
-  }, [structureState.isStructureMode]);
-
-  useEffect(() => {
-    const existingIds = new Set(modules.map((module) => module.id));
-    cleanupTimersRef.current.forEach((timeoutId, moduleId) => {
-      if (!existingIds.has(moduleId)) {
-        clearTimeout(timeoutId);
-        cleanupTimersRef.current.delete(moduleId);
-      }
-    });
-    freshUntilRef.current.forEach((_, moduleId) => {
-      if (!existingIds.has(moduleId)) {
-        freshUntilRef.current.delete(moduleId);
-      }
-    });
-  }, [modules]);
-
-  useEffect(() => {
-    const timers = cleanupTimersRef.current;
-    return () => {
-      timers.forEach((timeoutId) => clearTimeout(timeoutId));
-      timers.clear();
-    };
-  }, []);
-
-  const keepModuleAlive = useCallback((moduleId: string | null) => {
-    if (!moduleId) return;
-    freshUntilRef.current.set(moduleId, Date.now() + MODULE_FRESH_DURATION_MS);
-    const existingTimeout = cleanupTimersRef.current.get(moduleId);
-    if (existingTimeout) {
-      clearTimeout(existingTimeout);
-      cleanupTimersRef.current.delete(moduleId);
-    }
-  }, []);
-
-  const runCleanupCheck = useCallback(
-    function handleCleanup(moduleId: string) {
-      cleanupTimersRef.current.delete(moduleId);
-      if (structureModeRef.current) {
-        return;
-      }
-      const targetModule = modulesRef.current.find(
-        (entry) => entry.id === moduleId
-      );
-      if (!targetModule) {
-        freshUntilRef.current.delete(moduleId);
-        return;
-      }
-      if (selectedModuleRef.current === moduleId) {
-        return;
-      }
-      if (!isModuleEmpty(targetModule)) {
-        return;
-      }
-      const freshUntil = freshUntilRef.current.get(moduleId) ?? 0;
-      const now = Date.now();
-      if (freshUntil > now) {
-        const delay = Math.max(MODULE_CLEANUP_DELAY_MS, freshUntil - now);
-        const timeoutId = setTimeout(() => handleCleanup(moduleId), delay);
-        cleanupTimersRef.current.set(moduleId, timeoutId);
-        return;
-      }
-      removeModule(moduleId);
-    },
-    [removeModule]
-  );
-
-  const requestEmptyModuleCleanup = useCallback(
-    (moduleId: string | null) => {
-      if (!moduleId) return;
-      if (structureModeRef.current) {
-        return;
-      }
-      if (cleanupTimersRef.current.has(moduleId)) {
-        return;
-      }
-      const targetModule = modulesRef.current.find(
-        (entry) => entry.id === moduleId
-      );
-      if (!targetModule) return;
-      if (selectedModuleRef.current === moduleId) {
-        return;
-      }
-      if (!isModuleEmpty(targetModule)) {
-        return;
-      }
-      const timeoutId = setTimeout(
-        () => runCleanupCheck(moduleId),
-        MODULE_CLEANUP_DELAY_MS
-      );
-      cleanupTimersRef.current.set(moduleId, timeoutId);
-    },
-    [runCleanupCheck]
-  );
-
-  useEffect(() => {
-    if (selectedModuleId) {
-      keepModuleAlive(selectedModuleId);
-    }
-  }, [keepModuleAlive, selectedModuleId]);
-
-  useEffect(() => {
-    const previous = previousSelectedModuleRef.current;
-    if (previous && previous !== selectedModuleId) {
-      requestEmptyModuleCleanup(previous);
-    }
-    previousSelectedModuleRef.current = selectedModuleId;
-  }, [requestEmptyModuleCleanup, selectedModuleId]);
-
-  useEffect(() => {
-    // Only run auto-cleanup for empty modules while editing.
-    if (structureState.isStructureMode) {
-      return;
-    }
-    modules.forEach((module) => {
-      if (module.id === selectedModuleId) {
-        return;
-      }
-      if (!isModuleEmpty(module)) {
-        return;
-      }
-      requestEmptyModuleCleanup(module.id);
-    });
-  }, [
-    modules,
+  const {
+    keepModuleAlive,
     requestEmptyModuleCleanup,
+    handleModuleInteractionChange,
+  } = useModuleAutoCleanup({
+    modules,
     selectedModuleId,
-    structureState.isStructureMode,
-  ]);
+    isStructureMode: structureState.isStructureMode,
+    onRemoveModule: removeModule,
+  });
+
+  const cardScopeShortcuts = useMemo<CommandScopeShortcutMap>(
+    () => ({
+      "delete-current": ({ activeParticipantId }) => {
+        const targetId = activeParticipantId ?? selectedModuleId;
+        if (!targetId) {
+          return false;
+        }
+        removeModule(targetId);
+        return true;
+      },
+      "toggle-structure-mode": () => {
+        handleStructureModeRequest(!structureState.isStructureMode);
+        return true;
+      },
+      "move-current-down": () => {
+        if (!structureState.isStructureMode) {
+          return false;
+        }
+        return structureController.selectNextModule();
+      },
+      "move-current-up": () => {
+        if (!structureState.isStructureMode) {
+          return false;
+        }
+        return structureController.selectPreviousModule();
+      },
+      "swap-current-down": () => {
+        if (!structureState.isStructureMode) {
+          return false;
+        }
+        return structureController.swapWithNext();
+      },
+      "swap-current-up": () => {
+        if (!structureState.isStructureMode) {
+          return false;
+        }
+        return structureController.swapWithPrevious();
+      },
+    }),
+    [
+      handleStructureModeRequest,
+      removeModule,
+      selectedModuleId,
+      structureController,
+      structureState.isStructureMode,
+    ]
+  );
+  useCommandScopeShortcuts(CARD_DIALOG_SCOPE, cardScopeShortcuts);
+  useEffect(() => {
+    console.log("[Shortcuts] CardDialog register", {
+      scopeId: CARD_DIALOG_SCOPE,
+      actions: Object.keys(cardScopeShortcuts),
+    });
+  }, [cardScopeShortcuts]);
 
   const handleModuleSectionChange = (moduleId: string, newSection: string) => {
     setModules((prev) =>
@@ -560,38 +468,66 @@ export function CardDialog({
   ]);
 
   useEffect(() => {
-    setTitle(typeof card?.yaml?.title === "string" ? card.yaml.title : "");
+    const setScope = setActiveScopeRef.current;
+    const setParticipant = setActiveParticipantRef.current;
+    const exitFn = exitInsideRef.current;
+
+    // Pas de card : on reset tout proprement
+    if (!card) {
+      setTitle("");
+      setIsEditingTitle(false);
+      setModules([]);
+      setScope(CARD_DIALOG_SCOPE);
+      setParticipant(CARD_DIALOG_SCOPE, null);
+      exitFn();
+      setError(null);
+      setShowMetadata(false);
+      setActiveChecklistItem(null);
+      setChecklistFocusRequest(null);
+      return;
+    }
+
+    // Titre
+    const nextTitle =
+      typeof card.yaml?.title === "string" ? card.yaml.title : "";
+
+    setTitle((prev) => (prev === nextTitle ? prev : nextTitle));
     setIsEditingTitle(false);
-    const parsedModules = card
-      ? sanitizeModules(parseModulesFromCard(card))
-      : [];
+
+    // Modules
+    const parsedModules = sanitizeModules(parseModulesFromCard(card));
     setModules(parsedModules);
-    setActiveScope(CARD_DIALOG_SCOPE);
-    setActiveParticipant(CARD_DIALOG_SCOPE, parsedModules[0]?.id ?? null);
-    exitInside();
+
+    // Focus & scopes
+    setScope(CARD_DIALOG_SCOPE);
+    setParticipant(CARD_DIALOG_SCOPE, parsedModules[0]?.id ?? null);
+    exitFn();
+
+    // Divers reset
     setError(null);
     setShowMetadata(false);
     setActiveChecklistItem(null);
     setChecklistFocusRequest(null);
-  }, [
-    card,
-    exitInside,
-    setActiveParticipant,
-    setActiveScope,
-    setError,
-    setModules,
-  ]);
+  }, [card?.id]); // clé stable pour relancer seulement quand on change de card
+  
 
   useEffect(() => {
     if (open) {
       if (activeScope !== CARD_DIALOG_SCOPE) {
+        console.log("[Scopes] CardDialog open -> activate", {
+          scopeId: CARD_DIALOG_SCOPE,
+        });
         setActiveScope(CARD_DIALOG_SCOPE);
       }
       return;
     }
     if (activeScope === CARD_DIALOG_SCOPE) {
+      console.log("[Scopes] CardDialog closed -> release scope", {
+        nextScope: null,
+      });
       exitInside();
       setActiveParticipant(CARD_DIALOG_SCOPE, null);
+      setActiveScope(null);
     }
   }, [activeScope, exitInside, open, setActiveParticipant, setActiveScope]);
 
@@ -838,6 +774,7 @@ export function CardDialog({
                     structureSelectionId={structureState.currentModuleId}
                     onRequestEmptyCleanup={requestEmptyModuleCleanup}
                     onKeepModuleAlive={keepModuleAlive}
+                    onModuleInteractionChange={handleModuleInteractionChange}
                     commandScopeId={CARD_DIALOG_SCOPE}
                     disabled={disabled}
                     registerModuleRef={registerModuleRef}
@@ -863,9 +800,9 @@ export function CardDialog({
                       onOutdentItem: handleChecklistOutdentItem,
                     }}
                     fileContextHandlers={{
-                      onDraftChange: handleFileContextDraftChange,
-                      onAddLink: handleFileContextAddLink,
-                      onRemoveLink: handleFileContextRemoveLink,
+                      onFileChange: handleFileContextChange,
+                      onAddFile: handleFileContextAddFile,
+                      onRemoveFile: handleFileContextRemoveFile,
                     }}
                     onModuleSectionChange={handleModuleSectionChange}
                     onChecklistItemFocus={(moduleId, itemId) =>

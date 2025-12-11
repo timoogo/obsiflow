@@ -10,6 +10,11 @@ import BoardColumns from "./BoardColumns";
 import { CardDialog } from "@/app/board/CardDialog";
 import { CreateCardFromTemplateDialog, type TemplateCreationResult } from "./CreateCardFromTemplateDialog";
 import { useCommandCenterStore } from "@/store/command-center.store";
+import { useCommandFocusController } from "@/app/shared/command-focus.controller";
+import {
+  type CommandScopeShortcutMap,
+  useCommandScopeShortcuts,
+} from "@/app/shared/command-shortcut.router";
 import { parseModulesFromCard } from "@/app/board/card-modules.logic";
 import { getCardPreviewFromModules } from "@/lib/card/card-preview";
 
@@ -22,6 +27,8 @@ type ColumnView = BoardWithContext["columns"][string] & {
   label: string;
   cards: CardView[];
 };
+
+const BOARD_SCOPE_ID = "board-cards";
 
 export type BoardShellProps = {
   initialBoard: BoardWithContext | null;
@@ -72,6 +79,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const searchParams = useSearchParams();
   const repoPath = board?.repoPath ?? null;
   const setFocusedCard = useCommandCenterStore((state) => state.setFocusedCard);
+  const { setActiveScope } = useCommandFocusController();
 
   useEffect(() => {
     setBoard(initialBoard);
@@ -150,6 +158,39 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       previewText: getCardPreview(card),
     }));
   }, [board]);
+
+  const cardIndexMap = useMemo(
+    () => {
+      const map = new Map<
+        string,
+        { card: CardView; columnIndex: number }
+      >();
+      columns.forEach((column, columnIndex) => {
+        column.cards.forEach((card) => {
+          map.set(card.id, { card, columnIndex });
+        });
+      });
+      return map;
+    },
+    [columns]
+  );
+
+  useEffect(() => {
+    if (isDialogOpen) {
+      console.log("[Scopes] Board -> dialog open, skip activation", {
+        scopeId: BOARD_SCOPE_ID,
+      });
+      return;
+    }
+    if (!columns.length) {
+      console.log("[Scopes] Board -> no columns available", {
+        scopeId: BOARD_SCOPE_ID,
+      });
+      return;
+    }
+    console.log("[Scopes] Board -> activate", { scopeId: BOARD_SCOPE_ID });
+    setActiveScope(BOARD_SCOPE_ID);
+  }, [columns.length, isDialogOpen, setActiveScope]);
 
   const openCardPathInObsidian = useCallback(
     (relativePath?: string | null) => {
@@ -450,6 +491,54 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     [descriptor]
   );
 
+  const boardScopeShortcuts = useMemo<CommandScopeShortcutMap>(() => {
+    const getCardEntry = (cardId: string | null) => {
+      if (!cardId) return null;
+      return cardIndexMap.get(cardId) ?? null;
+    };
+    return {
+      "delete-current": ({ activeParticipantId }) => {
+        const entry = getCardEntry(activeParticipantId);
+        if (!entry) {
+          return false;
+        }
+        void handleDeleteCard(entry.card);
+        return true;
+      },
+      "move-card-to-next-column": ({ activeParticipantId }) => {
+        const entry = getCardEntry(activeParticipantId);
+        if (!entry) {
+          return false;
+        }
+        const nextColumn = columns[entry.columnIndex + 1];
+        if (!nextColumn) {
+          return false;
+        }
+        void handleMoveCard(entry.card, nextColumn.id, "command_palette");
+        return true;
+      },
+      "move-card-to-previous-column": ({ activeParticipantId }) => {
+        const entry = getCardEntry(activeParticipantId);
+        if (!entry) {
+          return false;
+        }
+        const previousColumn = columns[entry.columnIndex - 1];
+        if (!previousColumn) {
+          return false;
+        }
+        void handleMoveCard(entry.card, previousColumn.id, "command_palette");
+        return true;
+      },
+    };
+  }, [cardIndexMap, columns, handleDeleteCard, handleMoveCard]);
+  useCommandScopeShortcuts(BOARD_SCOPE_ID, boardScopeShortcuts);
+  useEffect(() => {
+    console.log("[Shortcuts] Board register", {
+      scopeId: BOARD_SCOPE_ID,
+      actions: Object.keys(boardScopeShortcuts),
+    });
+  }, [boardScopeShortcuts]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleReloadRequest = () => {
@@ -539,6 +628,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       <BoardColumns
         columns={columns}
         flatNodes={flatNodes}
+        commandScopeId={BOARD_SCOPE_ID}
         onOpenCard={handleOpenCard}
         onMoveCard={handleMoveCard}
         onDeleteCard={handleDeleteCard}
