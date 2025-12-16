@@ -68,6 +68,9 @@ export function CardDialog({
     itemId: string;
     nonce: number;
   } | null>(null);
+  const resolvedProjectId = descriptor?.projectId ?? projectId ?? null;
+  const currentCardId = card?.id ?? null;
+  const canRenderModules = Boolean(resolvedProjectId && currentCardId);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const setCommandCardContext = useCommandCenterStore(
@@ -766,54 +769,62 @@ export function CardDialog({
                 )}
 
                 <div className="flex flex-col gap-6 lg:flex-row">
-                  <ModulesPanel
-                    modules={modules}
-                    selectedModuleId={selectedModuleId}
-                    isInsideMode={isInsideMode}
-                    structureState={structureState}
-                    structureSelectionId={structureState.currentModuleId}
-                    onRequestEmptyCleanup={requestEmptyModuleCleanup}
-                    onKeepModuleAlive={keepModuleAlive}
-                    onModuleInteractionChange={handleModuleInteractionChange}
-                    commandScopeId={CARD_DIALOG_SCOPE}
-                    disabled={disabled}
-                    registerModuleRef={registerModuleRef}
-                    focusModuleContainer={focusModuleContainer}
-                    focusFirstInteractiveElement={focusFirstInteractiveElement}
-                    onModuleClick={handleModuleClick}
-                    onModuleFocus={handleModuleFocus}
-                    onModuleDragStart={handleModuleDragStart}
-                    onModuleDragOver={handleModuleDragOver}
-                    onModuleDrop={handleModuleDrop}
-                    onModuleDragEnd={handleModuleDragEnd}
-                    onMoveModule={baseMoveModule}
-                    onRemoveModule={removeModule}
-                    onTextareaChange={handleTextareaChange}
-                    checklistHandlers={{
-                      onAddRootItem: handleChecklistAddItem,
-                      onInsertAfter: handleChecklistInsertAfter,
-                      onInsertChild: handleChecklistInsertChild,
-                      onToggleItem: handleChecklistToggleItem,
-                      onRemoveItem: handleChecklistRemoveItem,
-                      onLabelChange: handleChecklistItemLabelChange,
-                      onIndentItem: handleChecklistIndentItem,
-                      onOutdentItem: handleChecklistOutdentItem,
-                    }}
-                    fileContextHandlers={{
-                      onFileChange: handleFileContextChange,
-                      onAddFile: handleFileContextAddFile,
-                      onRemoveFile: handleFileContextRemoveFile,
-                    }}
-                    onModuleSectionChange={handleModuleSectionChange}
-                    onChecklistItemFocus={(moduleId, itemId) =>
-                      setActiveChecklistItem({ moduleId, itemId })
-                    }
-                    checklistFocusRequest={checklistFocusRequest}
-                    onChecklistFocusRequestHandled={() =>
-                      setChecklistFocusRequest(null)
-                    }
-                    activeChecklistItem={activeChecklistItem}
-                  />
+                  {canRenderModules && resolvedProjectId && currentCardId ? (
+                    <ModulesPanel
+                      modules={modules}
+                      projectId={resolvedProjectId}
+                      cardId={currentCardId}
+                      selectedModuleId={selectedModuleId}
+                      isInsideMode={isInsideMode}
+                      structureState={structureState}
+                      structureSelectionId={structureState.currentModuleId}
+                      onRequestEmptyCleanup={requestEmptyModuleCleanup}
+                      onKeepModuleAlive={keepModuleAlive}
+                      onModuleInteractionChange={handleModuleInteractionChange}
+                      commandScopeId={CARD_DIALOG_SCOPE}
+                      disabled={disabled}
+                      registerModuleRef={registerModuleRef}
+                      focusModuleContainer={focusModuleContainer}
+                      focusFirstInteractiveElement={focusFirstInteractiveElement}
+                      onModuleClick={handleModuleClick}
+                      onModuleFocus={handleModuleFocus}
+                      onModuleDragStart={handleModuleDragStart}
+                      onModuleDragOver={handleModuleDragOver}
+                      onModuleDrop={handleModuleDrop}
+                      onModuleDragEnd={handleModuleDragEnd}
+                      onMoveModule={baseMoveModule}
+                      onRemoveModule={removeModule}
+                      onTextareaChange={handleTextareaChange}
+                      checklistHandlers={{
+                        onAddRootItem: handleChecklistAddItem,
+                        onInsertAfter: handleChecklistInsertAfter,
+                        onInsertChild: handleChecklistInsertChild,
+                        onToggleItem: handleChecklistToggleItem,
+                        onRemoveItem: handleChecklistRemoveItem,
+                        onLabelChange: handleChecklistItemLabelChange,
+                        onIndentItem: handleChecklistIndentItem,
+                        onOutdentItem: handleChecklistOutdentItem,
+                      }}
+                      fileContextHandlers={{
+                        onFileChange: handleFileContextChange,
+                        onAddFile: handleFileContextAddFile,
+                        onRemoveFile: handleFileContextRemoveFile,
+                      }}
+                      onModuleSectionChange={handleModuleSectionChange}
+                      onChecklistItemFocus={(moduleId, itemId) =>
+                        setActiveChecklistItem({ moduleId, itemId })
+                      }
+                      checklistFocusRequest={checklistFocusRequest}
+                      onChecklistFocusRequestHandled={() =>
+                        setChecklistFocusRequest(null)
+                      }
+                      activeChecklistItem={activeChecklistItem}
+                    />
+                  ) : (
+                    <div className="flex-1 rounded border border-dashed p-6 text-sm text-muted-foreground">
+                      Sélectionne une carte pour éditer ses modules.
+                    </div>
+                  )}
 
                   <ActionsPanel
                     disabled={disabled}

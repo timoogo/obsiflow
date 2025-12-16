@@ -35,7 +35,8 @@ export type TextareaModule = {
 export type FileContextEntry = {
   id: string;
   path: string;
-  label?: string;
+  label: string;
+  contextFileId: string;
 };
 
 export type FileContextModule = {
@@ -96,23 +97,24 @@ export const generateId = () =>
     ? crypto.randomUUID()
     : Math.random().toString(36).slice(2, 9);
 
-export function createFileContextEntry(
-  initial?: Partial<FileContextEntry>,
-): FileContextEntry {
+export function createFileContextEntry(initial?: Partial<FileContextEntry>): FileContextEntry {
   const id =
     typeof initial?.id === "string" && initial.id.trim().length > 0
       ? initial.id
       : generateId();
   const path = typeof initial?.path === "string" ? initial.path : "";
   const label =
-    typeof initial?.label === "string" && initial.label.trim().length > 0
-      ? initial.label
-      : undefined;
+    typeof initial?.label === "string" ? initial.label : "";
+  const contextFileId =
+    typeof initial?.contextFileId === "string" && initial.contextFileId.trim().length > 0
+      ? initial.contextFileId
+      : generateId();
 
   return {
     id,
     path,
-    ...(label ? { label } : {}),
+    label,
+    contextFileId,
   };
 }
 
@@ -138,10 +140,15 @@ function normalizeFileContextEntries(rawEntries: unknown): FileContextEntry[] {
       id?: unknown;
       path?: unknown;
       label?: unknown;
+      contextFileId?: unknown;
     };
     const path =
       typeof candidate.path === "string" ? candidate.path : "";
-    const label = typeof candidate.label === "string" ? candidate.label : undefined;
+    const label = typeof candidate.label === "string" ? candidate.label : "";
+    const contextFileId =
+      typeof candidate.contextFileId === "string" && candidate.contextFileId.trim().length > 0
+        ? candidate.contextFileId
+        : undefined;
     const id =
       typeof candidate.id === "string" && candidate.id.trim().length > 0
         ? candidate.id
@@ -151,6 +158,7 @@ function normalizeFileContextEntries(rawEntries: unknown): FileContextEntry[] {
         id,
         path,
         label,
+        contextFileId,
       }),
     );
   });
@@ -274,21 +282,17 @@ export function renderTextareaMarkdown(content: string): string {
   return content.trim();
 }
 
-export function renderFileListMarkdown(files: FileContextEntry[]): string {
-  const lines = files
+export function renderContextFileSections(files: FileContextEntry[]): string[] {
+  return files
     .map((file) => {
-      const path = file.path.trim();
-      const label = file.label?.trim();
-      if (!path && !label) {
+      const label = file.label.trim() || file.path.trim() || "Context File";
+      const contextId = file.contextFileId || file.id;
+      if (!contextId) {
         return null;
       }
-      if (label && path) {
-        return `- ${label} (${path})`;
-      }
-      return `- ${label ?? path}`;
+      return [`## Context File ${label}`, `![[${contextId}.md]]`].join("\n");
     })
-    .filter((line): line is string => Boolean(line));
-  return lines.join("\n");
+    .filter((section): section is string => Boolean(section));
 }
 
 export function isModuleKind(value: unknown): value is ModuleKind {
@@ -563,16 +567,17 @@ export function serializeModulesForYaml(modules: Module[]): SerializedModule[] {
       };
     } else if (module.kind === "fileContext") {
       const files = module.config.files
-        .filter((file) => file.path.trim() || (file.label ?? "").trim())
+        .filter((file) => file.path.trim() || file.label.trim())
         .map((file) => {
           const entry: Record<string, string> = {
             id: file.id,
+            contextFileId: file.contextFileId,
           };
           if (file.path.trim()) {
             entry.path = file.path.trim();
           }
-          if ((file.label ?? "").trim()) {
-            entry.label = (file.label ?? "").trim();
+          if (file.label.trim()) {
+            entry.label = file.label.trim();
           }
           return entry;
         });
@@ -593,18 +598,22 @@ export function renderModulesToMarkdown(modules: Module[]): string {
   const parts: string[] = [];
 
   const render = (module: Module) => {
-    const sectionTitle = module.section?.trim() || DEFAULT_SECTION_BY_KIND[module.kind];
-    parts.push(`## ${sectionTitle}`);
+    if (module.kind === "fileContext") {
+      const sections = renderContextFileSections(module.config.files);
+      if (sections.length > 0) {
+        parts.push(...sections);
+      }
+    } else {
+      const sectionTitle = module.section?.trim() || DEFAULT_SECTION_BY_KIND[module.kind];
+      parts.push(`## ${sectionTitle}`);
 
-    if (module.kind === "checklist") {
-      const content = renderChecklistMarkdown(module.config.items);
-      if (content) parts.push(content);
-    } else if (module.kind === "textarea") {
-      const content = renderTextareaMarkdown(module.config.content);
-      if (content) parts.push(content);
-    } else if (module.kind === "fileContext") {
-      const content = renderFileListMarkdown(module.config.files);
-      if (content) parts.push(content);
+      if (module.kind === "checklist") {
+        const content = renderChecklistMarkdown(module.config.items);
+        if (content) parts.push(content);
+      } else if (module.kind === "textarea") {
+        const content = renderTextareaMarkdown(module.config.content);
+        if (content) parts.push(content);
+      }
     }
 
     if (module.children?.length) {
@@ -644,7 +653,7 @@ export function createTextareaModule(
 
 export function createFileContextModule(
   section = DEFAULT_SECTION_BY_KIND.fileContext,
-  files: FileContextEntry[] = [createFileContextEntry()],
+  files: FileContextEntry[] = [],
 ): FileContextModule {
   return {
     id: generateId(),

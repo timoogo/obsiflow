@@ -17,7 +17,7 @@ function isModuleEmpty(module: Module): boolean {
   if (module.kind === "fileContext") {
     return !module.config.files.some((entry) => {
       const path = entry.path.trim();
-      const label = (entry.label ?? "").trim();
+      const label = entry.label.trim();
       return path.length > 0 || label.length > 0;
     });
   }

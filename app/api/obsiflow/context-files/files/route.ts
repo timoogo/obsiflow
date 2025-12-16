@@ -2,65 +2,75 @@ import { NextResponse } from "next/server";
 import path from "path";
 import { promises as fs } from "fs";
 
-const IGNORED_DIRS = new Set([
+const EXCLUDED_DIRS = new Set([
   "node_modules",
   ".git",
   ".next",
   "dist",
   "build",
   ".turbo",
+  ".cache",
   "coverage",
   "out",
   "tmp",
+  ".vercel",
 ]);
 
-const ALLOWED_EXTENSIONS = new Set([".ts", ".tsx"]);
+const ALLOWED_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+const CACHE_TTL_MS = 60_000;
 
-let cachedFiles: string[] | null = null;
+type FilesCache = {
+  files: string[];
+  timestamp: number;
+};
+
+let cachedFiles: FilesCache | null = null;
 let loadingPromise: Promise<string[]> | null = null;
+
+function toAlias(relativePath: string): string {
+  const normalized = relativePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  return normalized.startsWith("@") ? normalized : `@/${normalized}`;
+}
+
+function shouldSkipDirectory(name: string): boolean {
+  return EXCLUDED_DIRS.has(name);
+}
+
+function shouldIncludeFile(fileName: string): boolean {
+  if (fileName.endsWith(".d.ts")) {
+    return false;
+  }
+  const extension = path.extname(fileName).toLowerCase();
+  return ALLOWED_EXTENSIONS.has(extension);
+}
 
 async function walk(dir: string, acc: string[]): Promise<void> {
   const entries = await fs.readdir(dir, { withFileTypes: true });
 
   for (const entry of entries) {
-    if (entry.name.startsWith(".")) {
-      if (IGNORED_DIRS.has(entry.name)) {
-        continue;
-      }
-    }
-
-    const fullPath = path.join(dir, entry.name);
-
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name)) {
+      if (shouldSkipDirectory(entry.name)) {
         continue;
       }
-      await walk(fullPath, acc);
+      await walk(path.join(dir, entry.name), acc);
       continue;
     }
 
-    const extension = path.extname(entry.name);
-    if (!ALLOWED_EXTENSIONS.has(extension)) {
+    if (!shouldIncludeFile(entry.name)) {
       continue;
     }
 
-    const relativePath = path
-      .relative(process.cwd(), fullPath)
-      .replace(/\\/g, "/");
+    const relativePath = path.relative(process.cwd(), path.join(dir, entry.name));
     acc.push(toAlias(relativePath));
   }
 }
 
-function toAlias(relativePath: string): string {
-  const trimmed = relativePath.replace(/^\.\//, "");
-  return relativePath.startsWith("@") ? relativePath : `@/${trimmed}`;
-}
-
 async function loadFiles(): Promise<string[]> {
-  if (cachedFiles) {
-    return cachedFiles;
+  const now = Date.now();
+  if (cachedFiles && now - cachedFiles.timestamp < CACHE_TTL_MS) {
+    return cachedFiles.files;
   }
 
   if (loadingPromise) {
@@ -71,12 +81,15 @@ async function loadFiles(): Promise<string[]> {
     const acc: string[] = [];
     await walk(process.cwd(), acc);
     acc.sort((a, b) => a.localeCompare(b));
-    cachedFiles = acc;
-    loadingPromise = null;
-    return acc;
+    cachedFiles = { files: acc, timestamp: Date.now() };
+    return cachedFiles.files;
   })();
 
-  return loadingPromise;
+  try {
+    return await loadingPromise;
+  } finally {
+    loadingPromise = null;
+  }
 }
 
 function clampLimit(raw: string | null): number {

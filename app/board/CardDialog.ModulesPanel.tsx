@@ -20,7 +20,7 @@ import type {
   ReactNode,
   SetStateAction,
 } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChecklistItem,
   ChecklistModule,
@@ -30,6 +30,40 @@ import { MODULE_TYPE_LABELS } from "./card-modules.logic";
 import { flattenModules } from "./card-modules.tree";
 import { findChecklistNeighborIds, findChecklistPath } from "./checklist.tree";
 import type { ModulesStructureControllerState } from "./useModulesStructureController";
+
+type ContextFileDraft = {
+  path: string;
+  label: string;
+  error?: string;
+};
+
+type ContextFileAnalysisStats = {
+  functionsFound: number;
+  constantsFound: number;
+  functionsAdded: number;
+  constantsAdded: number;
+};
+
+type ContextFileAnalysisEntry = {
+  status: "idle" | "loading" | "success" | "error";
+  message?: string;
+  created?: boolean;
+  updated?: boolean;
+  stats?: ContextFileAnalysisStats;
+};
+
+type ContextFileAnalyzeResponse = {
+  ok?: boolean;
+  created?: boolean;
+  updated?: boolean;
+  stats?: ContextFileAnalysisStats;
+  error?: string;
+};
+
+type ContextFileDocEntry = {
+  status: "idle" | "copied" | "error";
+  message?: string;
+};
 
 type ChecklistHandlers = {
   onAddRootItem: (moduleId: string) => string | null;
@@ -51,12 +85,20 @@ type FileContextHandlers = {
       label?: string;
     }
   ) => void;
-  onAddFile: (moduleId: string) => void;
+  onAddFile: (
+    moduleId: string,
+    entry: {
+      path: string;
+      label: string;
+    }
+  ) => void;
   onRemoveFile: (moduleId: string, fileId: string) => void;
 };
 
 type ModulesPanelProps = {
   modules: Module[];
+  projectId: string;
+  cardId: string;
   selectedModuleId: string | null;
   isInsideMode: boolean;
   structureState: ModulesStructureControllerState;
@@ -99,6 +141,8 @@ type ModulesPanelProps = {
 
 export function ModulesPanel({
   modules,
+  projectId,
+  cardId,
   selectedModuleId,
   isInsideMode,
   structureState,
@@ -132,6 +176,15 @@ export function ModulesPanel({
     {}
   );
   const [draftPaths, setDraftPaths] = useState<Record<string, string>>({});
+  const [newContextFileDrafts, setNewContextFileDrafts] = useState<
+    Record<string, ContextFileDraft>
+  >({});
+  const [contextFileAnalysisState, setContextFileAnalysisState] = useState<
+    Record<string, ContextFileAnalysisEntry>
+  >({});
+  const [contextFileDocState, setContextFileDocState] = useState<
+    Record<string, ContextFileDocEntry>
+  >({});
   const itemInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRef = useRef<string | null>(null);
   const moduleOrderMap = useMemo(() => {
@@ -226,6 +279,162 @@ export function ModulesPanel({
     });
   }, [modules]);
 
+  useEffect(() => {
+    const validModuleIds = new Set(
+      modules.filter((moduleEntry) => moduleEntry.kind === "fileContext").map((module) => module.id)
+    );
+    setNewContextFileDrafts((previous) => {
+      let mutated = false;
+      const next: typeof previous = {};
+      Object.entries(previous).forEach(([moduleId, draft]) => {
+        if (validModuleIds.has(moduleId)) {
+          next[moduleId] = draft;
+        } else {
+          mutated = true;
+        }
+      });
+      return mutated ? next : previous;
+    });
+  }, [modules]);
+
+  useEffect(() => {
+    const validContextIds = new Set<string>();
+    modules.forEach((moduleEntry) => {
+      if (moduleEntry.kind !== "fileContext") {
+        return;
+      }
+      moduleEntry.config.files.forEach((file) => {
+        validContextIds.add(file.contextFileId);
+      });
+    });
+    setContextFileAnalysisState((previous) => {
+      let mutated = false;
+      const next: typeof previous = {};
+      Object.entries(previous).forEach(([contextId, state]) => {
+        if (validContextIds.has(contextId)) {
+          next[contextId] = state;
+        } else {
+          mutated = true;
+        }
+      });
+      return mutated ? next : previous;
+    });
+  }, [modules]);
+  useEffect(() => {
+    const validContextIds = new Set<string>();
+    modules.forEach((moduleEntry) => {
+      if (moduleEntry.kind !== "fileContext") {
+        return;
+      }
+      moduleEntry.config.files.forEach((file) => {
+        validContextIds.add(file.contextFileId);
+      });
+    });
+    setContextFileDocState((previous) => {
+      let mutated = false;
+      const next: typeof previous = {};
+      Object.entries(previous).forEach(([contextId, state]) => {
+        if (validContextIds.has(contextId)) {
+          next[contextId] = state;
+        } else {
+          mutated = true;
+        }
+      });
+      return mutated ? next : previous;
+    });
+  }, [modules]);
+  const analyzeContextFile = useCallback(
+    async (contextFileId: string, currentPath: string) => {
+      setContextFileAnalysisState((previous) => ({
+        ...previous,
+        [contextFileId]: { status: "loading" },
+      }));
+      const normalizedPath = currentPath.trim();
+      if (!normalizedPath) {
+        setContextFileAnalysisState((previous) => ({
+          ...previous,
+          [contextFileId]: {
+            status: "error",
+            message: "Chemin du fichier manquant.",
+          },
+        }));
+        return;
+      }
+      try {
+        const response = await fetch("/api/obsiflow/context-files/analyze", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            projectId,
+            cardId,
+            contextFileId,
+            path: normalizedPath,
+          }),
+        });
+        const payload: ContextFileAnalyzeResponse = await response
+          .json()
+          .catch(() => ({}));
+        if (!response.ok || !payload?.ok) {
+          const message =
+            payload?.error ?? "Impossible d'analyser le ContextFile.";
+          throw new Error(message);
+        }
+        const stats = payload.stats;
+        const messageParts: string[] = [];
+        if (payload.created) {
+          messageParts.push("Fichier créé");
+        }
+        if (stats) {
+          if ((stats.functionsAdded ?? 0) > 0) {
+            const count = stats.functionsAdded;
+            messageParts.push(
+              `+${count} fonction${count > 1 ? "s" : ""}`
+            );
+          }
+          if ((stats.constantsAdded ?? 0) > 0) {
+            const count = stats.constantsAdded;
+            messageParts.push(
+              `+${count} constante${count > 1 ? "s" : ""}`
+            );
+          }
+        }
+        if (
+          !stats ||
+          ((stats.functionsAdded ?? 0) === 0 &&
+            (stats.constantsAdded ?? 0) === 0)
+        ) {
+          messageParts.push(payload.updated ? "Mise à jour" : "Déjà à jour");
+        }
+        const message = messageParts.filter(Boolean).join(" · ") || "Déjà à jour";
+        setContextFileAnalysisState((previous) => ({
+          ...previous,
+          [contextFileId]: {
+            status: "success",
+            created: Boolean(payload.created),
+            updated: Boolean(payload.updated),
+            message,
+            stats,
+          },
+        }));
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Impossible d'analyser le ContextFile.";
+        setContextFileAnalysisState((previous) => ({
+          ...previous,
+          [contextFileId]: {
+            status: "error",
+            message,
+          },
+        }));
+      }
+    },
+    [cardId, projectId]
+  );
+
   const requestItemFocus = (itemId: string | null) => {
     if (!itemId) return;
     pendingFocusRef.current = itemId;
@@ -237,6 +446,44 @@ export function ModulesPanel({
       [itemId]: !prev[itemId],
     }));
   };
+
+  const handleOpenDocReference = useCallback(
+    async (contextFileId: string) => {
+      const reference = `![[${contextFileId}.md]]`;
+      setContextFileDocState((previous) => ({
+        ...previous,
+        [contextFileId]: { status: "copied", message: "Référence copiée" },
+      }));
+      try {
+        if (navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(reference);
+        } else {
+          const textarea = document.createElement("textarea");
+          textarea.value = reference;
+          textarea.style.position = "fixed";
+          textarea.style.opacity = "0";
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand("copy");
+          document.body.removeChild(textarea);
+        }
+        setContextFileDocState((previous) => ({
+          ...previous,
+          [contextFileId]: { status: "copied", message: "Référence copiée" },
+        }));
+      } catch (error) {
+        console.error("Unable to copy reference", error);
+        setContextFileDocState((previous) => ({
+          ...previous,
+          [contextFileId]: {
+            status: "error",
+            message: "Impossible de copier la référence.",
+          },
+        }));
+      }
+    },
+    []
+  );
 
   const getVisibleChecklistIds = (checklistModule: ChecklistModule) => {
     const ids: string[] = [];
@@ -542,6 +789,12 @@ export function ModulesPanel({
         moveFocusByOffset={moveFocusByOffset}
         draftPaths={draftPaths}
         setDraftPaths={setDraftPaths}
+        newContextFileDrafts={newContextFileDrafts}
+        setNewContextFileDrafts={setNewContextFileDrafts}
+        contextFileAnalysisState={contextFileAnalysisState}
+        onAnalyzeContextFile={analyzeContextFile}
+        contextFileDocState={contextFileDocState}
+        onOpenDocReference={handleOpenDocReference}
         isStructureMode={structureState.isStructureMode}
         structureSelectionId={structureSelectionId}
         onRequestEmptyCleanup={onRequestEmptyCleanup}
@@ -659,7 +912,123 @@ type ModuleCardProps = {
   ) => void;
   draftPaths: Record<string, string>;
   setDraftPaths: Dispatch<SetStateAction<Record<string, string>>>;
+  newContextFileDrafts: Record<string, ContextFileDraft>;
+  setNewContextFileDrafts: Dispatch<
+    SetStateAction<Record<string, ContextFileDraft>>
+  >;
+  contextFileAnalysisState: Record<string, ContextFileAnalysisEntry>;
+  onAnalyzeContextFile: (contextFileId: string, currentPath: string) => void;
+  contextFileDocState: Record<string, ContextFileDocEntry>;
+  onOpenDocReference: (contextFileId: string) => void;
 };
+
+function useChecklistInsideHandlers({
+  moduleEntry,
+  disabled,
+  activeChecklistItem,
+  checklistHandlers,
+  moveFocusByOffset,
+  handleItemRemoval,
+  requestItemFocus,
+}: {
+  moduleEntry: Module;
+  disabled: boolean;
+  activeChecklistItem?: {
+    moduleId: string;
+    itemId: string;
+  } | null;
+  checklistHandlers: ChecklistHandlers;
+  moveFocusByOffset: (
+    module: ChecklistModule,
+    currentId: string,
+    offset: number
+  ) => void;
+  handleItemRemoval: (module: ChecklistModule, itemId: string) => void;
+  requestItemFocus: (itemId: string | null) => void;
+}): CommandFocusInsideHandlers | undefined {
+  return useMemo(() => {
+    if (moduleEntry.kind !== "checklist") {
+      return undefined;
+    }
+    const checklistModule = moduleEntry as ChecklistModule;
+    const isTargetModule = activeChecklistItem?.moduleId === moduleEntry.id;
+    if (!isTargetModule) {
+      return undefined;
+    }
+    const currentItemId = activeChecklistItem.itemId;
+    return {
+      "move-up": () => {
+        moveFocusByOffset(checklistModule, currentItemId, -1);
+        return true;
+      },
+      "move-down": () => {
+        moveFocusByOffset(checklistModule, currentItemId, 1);
+        return true;
+      },
+      toggle: () => {
+        if (disabled) return false;
+        checklistHandlers.onToggleItem(checklistModule.id, currentItemId);
+        return true;
+      },
+      "insert-after": (event) => {
+        if (disabled) return false;
+        const target = event?.target;
+        if (target instanceof HTMLInputElement && target.value.trim() === "") {
+          return false;
+        }
+        const newId = checklistHandlers.onInsertAfter(
+          checklistModule.id,
+          currentItemId
+        );
+        if (newId) {
+          requestItemFocus(newId);
+        }
+        return Boolean(newId);
+      },
+      indent: () => {
+        if (disabled) return false;
+        const moved = checklistHandlers.onIndentItem(
+          checklistModule.id,
+          currentItemId
+        );
+        if (moved) {
+          requestItemFocus(currentItemId);
+        }
+        return moved;
+      },
+      outdent: () => {
+        if (disabled) return false;
+        const moved = checklistHandlers.onOutdentItem(
+          checklistModule.id,
+          currentItemId
+        );
+        if (moved) {
+          requestItemFocus(currentItemId);
+        }
+        return moved;
+      },
+      remove: (event) => {
+        const target = event?.target;
+        if (!(target instanceof HTMLInputElement)) {
+          return false;
+        }
+        if (target.value.trim() !== "") {
+          return false;
+        }
+        handleItemRemoval(checklistModule, currentItemId);
+        return true;
+      },
+    };
+  }, [
+    activeChecklistItem,
+    checklistHandlers,
+    disabled,
+    handleItemRemoval,
+    moduleEntry,
+    moveFocusByOffset,
+    requestItemFocus,
+  ]);
+}
 
 function ModuleCard({
   moduleEntry,
@@ -695,6 +1064,12 @@ function ModuleCard({
   moveFocusByOffset,
   draftPaths,
   setDraftPaths,
+  newContextFileDrafts,
+  setNewContextFileDrafts,
+  contextFileAnalysisState,
+  onAnalyzeContextFile,
+  contextFileDocState,
+  onOpenDocReference,
 }: ModuleCardProps) {
   const insideHandlers = useChecklistInsideHandlers({
     moduleEntry,
@@ -705,6 +1080,33 @@ function ModuleCard({
     handleItemRemoval,
     requestItemFocus,
   });
+
+  const getContextFileDraft = () =>
+    newContextFileDrafts[moduleEntry.id] ?? { path: "", label: "", error: undefined };
+
+  const updateContextFileDraft = (update: Partial<ContextFileDraft>) => {
+    setNewContextFileDrafts((previous) => {
+      const current = previous[moduleEntry.id] ?? { path: "", label: "", error: undefined };
+      return {
+        ...previous,
+        [moduleEntry.id]: {
+          ...current,
+          ...update,
+        },
+      };
+    });
+  };
+
+  const resetContextFileDraft = () => {
+    setNewContextFileDrafts((previous) => {
+      if (!previous[moduleEntry.id]) {
+        return previous;
+      }
+      const next = { ...previous };
+      delete next[moduleEntry.id];
+      return next;
+    });
+  };
 
   return (
     <ModuleCardShell
@@ -752,60 +1154,146 @@ function ModuleCard({
           )}
 
           {moduleEntry.kind === "fileContext" && (
-            <div className="mt-3 space-y-3">
-              {moduleEntry.config.files.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  Aucun fichier lié pour le moment.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {moduleEntry.config.files.map((file, index) => {
+            <div className="mt-3 space-y-4">
+              <div className="space-y-3">
+                {moduleEntry.config.files.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    Aucun ContextFile ajouté pour le moment.
+                  </p>
+                ) : (
+                  moduleEntry.config.files.map((file, index) => {
                     const pathInputId = `${moduleEntry.id}-${file.id}-path`;
                     const labelInputId = `${moduleEntry.id}-${file.id}-label`;
                     const hasDraftPath = Object.prototype.hasOwnProperty.call(
                       draftPaths,
                       file.id
                     );
-                    const draftValue = hasDraftPath
-                      ? draftPaths[file.id]!
-                      : file.path ?? "";
+                    const draftValue = hasDraftPath ? draftPaths[file.id]! : file.path;
                     const normalizedDraftPath = draftValue.trim();
-                    const normalizedCurrentPath = (file.path ?? "").trim();
+                    const normalizedCurrentPath = file.path.trim();
+                    const pathChanged =
+                      normalizedDraftPath.length > 0 &&
+                      normalizedDraftPath !== normalizedCurrentPath;
+                    const duplicatePath =
+                      pathChanged &&
+                      moduleEntry.config.files.some(
+                        (other) =>
+                          other.id !== file.id &&
+                          other.path.trim().toLowerCase() === normalizedDraftPath.toLowerCase()
+                      );
                     const isApplyDisabled =
                       disabled ||
                       normalizedDraftPath.length === 0 ||
-                      normalizedDraftPath === normalizedCurrentPath;
+                      !pathChanged ||
+                      duplicatePath;
                     return (
                       <div
                         key={file.id}
-                        className="rounded border px-3 py-2 shadow-sm"
+                        className="rounded border px-3 py-3 shadow-sm"
                       >
-                        <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                          <span className="font-medium">
-                            Fichier {index + 1}
-                          </span>
-                          <button
-                            type="button"
-                            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
-                            onClick={() =>
-                              fileContextHandlers.onRemoveFile(
-                                moduleEntry.id,
-                                file.id
-                              )
-                            }
-                            disabled={disabled}
-                          >
-                            <Trash2Icon className="h-3.5 w-3.5" />
-                            Retirer
-                          </button>
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-semibold">
+                              {file.label.trim() || `Context File ${index + 1}`}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {file.path || "Chemin non défini"}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              Référence · {`![[${file.contextFileId}.md]]`}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-50"
+                              onClick={() =>
+                                onAnalyzeContextFile(file.contextFileId, file.path)
+                              }
+                              disabled={
+                                disabled ||
+                                !normalizedCurrentPath ||
+                                contextFileAnalysisState[file.contextFileId]?.status ===
+                                  "loading"
+                              }
+                            >
+                              {contextFileAnalysisState[file.contextFileId]?.status ===
+                              "loading"
+                                ? "Analyse..."
+                                : "Analyser"}
+                            </button>
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted/60 disabled:opacity-50"
+                              onClick={() => onOpenDocReference(file.contextFileId)}
+                              disabled={disabled}
+                              title="Copier la référence ![[...]]"
+                            >
+                              Ouvrir la doc
+                            </button>
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium text-muted-foreground hover:text-destructive disabled:opacity-50"
+                              onClick={() =>
+                                fileContextHandlers.onRemoveFile(
+                                  moduleEntry.id,
+                                  file.id
+                                )
+                              }
+                              disabled={disabled}
+                            >
+                              <Trash2Icon className="h-3.5 w-3.5" />
+                              Retirer
+                            </button>
+                          </div>
                         </div>
-                        <div className="space-y-3">
+                        {(() => {
+                          const analysisState =
+                            contextFileAnalysisState[file.contextFileId];
+                          const docState = contextFileDocState[file.contextFileId];
+                          const messages: JSX.Element[] = [];
+                          if (!analysisState) {
+                            // continue check doc state
+                          } else if (analysisState.status === "success") {
+                            messages.push(
+                              <p key="analysis-success" className="text-xs text-emerald-600">
+                                {analysisState.message ?? "Prêt"}
+                              </p>
+                            );
+                          } else if (analysisState.status === "error") {
+                            messages.push(
+                              <p key="analysis-error" className="text-xs text-destructive">
+                                {analysisState.message ??
+                                  "Impossible d'analyser le ContextFile."}
+                              </p>
+                            );
+                          }
+                          if (docState && docState.status !== "idle") {
+                            messages.push(
+                              <p
+                                key="doc-state"
+                                className={`text-xs ${
+                                  docState.status === "copied"
+                                    ? "text-emerald-600"
+                                    : "text-destructive"
+                                }`}
+                              >
+                                {docState.message}
+                              </p>
+                            );
+                          }
+                          if (messages.length === 0) {
+                            return null;
+                          }
+                          return <div className="space-y-1">{messages}</div>;
+                        })()}
+                        <div className="mt-3 space-y-3">
                           <div className="space-y-1">
                             <label
                               className="text-xs font-medium text-muted-foreground"
                               htmlFor={pathInputId}
                             >
-                              Chemin ou référence
+                              Chemin
                             </label>
                             <div className="flex items-center gap-2">
                               <div className="min-w-0 flex-1">
@@ -814,8 +1302,7 @@ function ModuleCard({
                                   triggerId={pathInputId}
                                   onChange={(nextPath) => {
                                     const normalizedNext = nextPath.trim();
-                                    const normalizedExisting =
-                                      (file.path ?? "").trim();
+                                    const normalizedExisting = file.path.trim();
                                     setDraftPaths((previous) => {
                                       if (
                                         normalizedNext === normalizedExisting &&
@@ -866,23 +1353,28 @@ function ModuleCard({
                                 }}
                                 disabled={isApplyDisabled}
                               >
-                                Ajouter
+                                Mettre à jour
                               </button>
                             </div>
+                            {duplicatePath && (
+                              <p className="text-xs text-destructive">
+                                Ce fichier est déjà référencé.
+                              </p>
+                            )}
                           </div>
                           <div className="space-y-1">
                             <label
                               className="text-xs font-medium text-muted-foreground"
                               htmlFor={labelInputId}
                             >
-                              Label (optionnel)
+                              Label
                             </label>
                             <input
                               id={labelInputId}
                               type="text"
                               className="w-full rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                              placeholder="Documentation, design, etc."
-                              value={file.label ?? ""}
+                              placeholder="Context File"
+                              value={file.label}
                               onChange={(event) =>
                                 fileContextHandlers.onFileChange(
                                   moduleEntry.id,
@@ -896,18 +1388,93 @@ function ModuleCard({
                         </div>
                       </div>
                     );
-                  })}
-                </div>
-              )}
-              <button
-                type="button"
-                className="inline-flex items-center gap-2 rounded border px-3 py-1 text-sm font-medium text-primary hover:bg-primary/5 disabled:opacity-50"
-                onClick={() => fileContextHandlers.onAddFile(moduleEntry.id)}
-                disabled={disabled}
-              >
-                <PlusIcon className="h-4 w-4" />
-                Ajouter un fichier
-              </button>
+                  })
+                )}
+              </div>
+
+              {(() => {
+                const draft = getContextFileDraft();
+                const normalizedDraftPath = draft.path.trim();
+                const normalizedDraftLabel = draft.label.trim();
+                const duplicatePath = moduleEntry.config.files.some(
+                  (file) =>
+                    file.path.trim().toLowerCase() === normalizedDraftPath.toLowerCase(),
+                );
+                const error =
+                  draft.error ??
+                  (duplicatePath ? "Ce fichier est déjà référencé." : undefined);
+                const isAddDisabled =
+                  disabled || !normalizedDraftPath || !normalizedDraftLabel || duplicatePath;
+                const handleAdd = () => {
+                  if (isAddDisabled) {
+                    updateContextFileDraft({
+                      error:
+                        duplicatePath
+                          ? "Ce fichier est déjà référencé."
+                          : "Complète le fichier et le label.",
+                    });
+                    return;
+                  }
+                  fileContextHandlers.onAddFile(moduleEntry.id, {
+                    path: normalizedDraftPath,
+                    label: normalizedDraftLabel,
+                  });
+                  resetContextFileDraft();
+                };
+
+                return (
+                  <div className="rounded border px-3 py-3">
+                    <p className="text-sm font-semibold">Ajouter un ContextFile</p>
+                    <div className="mt-3 space-y-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-muted-foreground">
+                          Fichier
+                        </label>
+                        <ProjectFileCombobox
+                          value={draft.path || null}
+                          onChange={(nextPath) =>
+                            updateContextFileDraft({
+                              path: nextPath,
+                              error: undefined,
+                            })
+                          }
+                          disabled={disabled}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-muted-foreground">
+                          Label
+                        </label>
+                        <input
+                          type="text"
+                          className="w-full rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                          placeholder="Design system, API auth..."
+                          value={draft.label}
+                          onChange={(event) =>
+                            updateContextFileDraft({
+                              label: event.target.value,
+                              error: undefined,
+                            })
+                          }
+                          disabled={disabled}
+                        />
+                      </div>
+                      {error && (
+                        <p className="text-xs text-destructive">{error}</p>
+                      )}
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-2 rounded border px-3 py-1 text-sm font-medium text-primary hover:bg-primary/5 disabled:opacity-50"
+                        onClick={handleAdd}
+                        disabled={isAddDisabled}
+                      >
+                        <PlusIcon className="h-4 w-4" />
+                        Ajouter
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1115,112 +1682,4 @@ function ModuleCardShell({
       {children({ isInside })}
     </div>
   );
-}
-
-function useChecklistInsideHandlers({
-  moduleEntry,
-  disabled,
-  activeChecklistItem,
-  checklistHandlers,
-  moveFocusByOffset,
-  handleItemRemoval,
-  requestItemFocus,
-}: {
-  moduleEntry: Module;
-  disabled: boolean;
-  activeChecklistItem?: {
-    moduleId: string;
-    itemId: string;
-  } | null;
-  checklistHandlers: ChecklistHandlers;
-  moveFocusByOffset: (
-    module: ChecklistModule,
-    currentId: string,
-    offset: number
-  ) => void;
-  handleItemRemoval: (module: ChecklistModule, itemId: string) => void;
-  requestItemFocus: (itemId: string | null) => void;
-}): CommandFocusInsideHandlers | undefined {
-  return useMemo(() => {
-    if (moduleEntry.kind !== "checklist") {
-      return undefined;
-    }
-    const checklistModule = moduleEntry as ChecklistModule;
-    const isTargetModule = activeChecklistItem?.moduleId === moduleEntry.id;
-    if (!isTargetModule) {
-      return undefined;
-    }
-    const currentItemId = activeChecklistItem.itemId;
-    return {
-      "move-up": () => {
-        moveFocusByOffset(checklistModule, currentItemId, -1);
-        return true;
-      },
-      "move-down": () => {
-        moveFocusByOffset(checklistModule, currentItemId, 1);
-        return true;
-      },
-      toggle: () => {
-        if (disabled) return false;
-        checklistHandlers.onToggleItem(checklistModule.id, currentItemId);
-        return true;
-      },
-      "insert-after": (event) => {
-        if (disabled) return false;
-        const target = event?.target;
-        if (target instanceof HTMLInputElement && target.value.trim() === "") {
-          return false;
-        }
-        const newId = checklistHandlers.onInsertAfter(
-          checklistModule.id,
-          currentItemId
-        );
-        if (newId) {
-          requestItemFocus(newId);
-        }
-        return Boolean(newId);
-      },
-      indent: () => {
-        if (disabled) return false;
-        const moved = checklistHandlers.onIndentItem(
-          checklistModule.id,
-          currentItemId
-        );
-        if (moved) {
-          requestItemFocus(currentItemId);
-        }
-        return moved;
-      },
-      outdent: () => {
-        if (disabled) return false;
-        const moved = checklistHandlers.onOutdentItem(
-          checklistModule.id,
-          currentItemId
-        );
-        if (moved) {
-          requestItemFocus(currentItemId);
-        }
-        return moved;
-      },
-      remove: (event) => {
-        const target = event?.target;
-        if (!(target instanceof HTMLInputElement)) {
-          return false;
-        }
-        if (target.value.trim() !== "") {
-          return false;
-        }
-        handleItemRemoval(checklistModule, currentItemId);
-        return true;
-      },
-    };
-  }, [
-    activeChecklistItem,
-    checklistHandlers,
-    disabled,
-    handleItemRemoval,
-    moduleEntry,
-    moveFocusByOffset,
-    requestItemFocus,
-  ]);
 }

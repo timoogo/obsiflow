@@ -287,7 +287,7 @@ export function useCardModules() {
           }
           if (Object.prototype.hasOwnProperty.call(update, "label")) {
             const nextLabel = (update.label ?? "").replace(/\r?\n/g, "");
-            if ((target.label ?? "") !== nextLabel) {
+            if (target.label !== nextLabel) {
               nextEntry.label = nextLabel;
               changed = true;
             }
@@ -308,20 +308,40 @@ export function useCardModules() {
     [],
   );
 
-  const handleFileContextAddFile = useCallback((moduleId: string) => {
-    setModules((prev) => {
-      const result = updateModuleTree(prev, moduleId, (module) => {
-        if (module.kind !== "fileContext") return module;
-        return {
-          ...module,
-          config: {
-            files: [...module.config.files, createFileContextEntry()],
-          },
-        };
+  const handleFileContextAddFile = useCallback(
+    (moduleId: string, entry: { path: string; label: string }) => {
+      setModules((prev) => {
+        const result = updateModuleTree(prev, moduleId, (module) => {
+          if (module.kind !== "fileContext") return module;
+          const normalizedPath = entry.path.trim();
+          const normalizedLabel = entry.label.trim();
+          if (!normalizedPath || !normalizedLabel) {
+            return module;
+          }
+          const hasDuplicate = module.config.files.some(
+            (file) => file.path.trim().toLowerCase() === normalizedPath.toLowerCase(),
+          );
+          if (hasDuplicate) {
+            return module;
+          }
+          return {
+            ...module,
+            config: {
+              files: [
+                ...module.config.files,
+                createFileContextEntry({
+                  path: normalizedPath,
+                  label: normalizedLabel,
+                }),
+              ],
+            },
+          };
+        });
+        return result.changed ? result.modules : prev;
       });
-      return result.changed ? result.modules : prev;
-    });
-  }, []);
+    },
+    [],
+  );
 
   const handleFileContextRemoveFile = useCallback((moduleId: string, fileId: string) => {
     setModules((prev) => {

@@ -6,7 +6,7 @@ import workspaces from "@/workspaces.json";
 import crypto from "crypto";
 
 // Helper to get project base path
-function getProjectAbsPath(projectId: string): string {
+export function getProjectAbsPath(projectId: string): string {
   const workspace = workspaces.find(
     (ws) =>
       ws.id === projectId ||
