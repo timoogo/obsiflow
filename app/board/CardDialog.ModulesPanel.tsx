@@ -4,6 +4,7 @@ import {
   useCommandFocusParticipant,
   type CommandFocusInsideHandlers,
 } from "@/app/shared/command-focus.controller";
+import { ProjectFileCombobox } from "@/components/ProjectFileCombobox";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ChevronDownIcon,
@@ -11,7 +12,14 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import type { DragEvent, JSX, KeyboardEvent, ReactNode } from "react";
+import type {
+  Dispatch,
+  DragEvent,
+  JSX,
+  KeyboardEvent,
+  ReactNode,
+  SetStateAction,
+} from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChecklistItem,
@@ -41,7 +49,7 @@ type FileContextHandlers = {
     update: {
       path?: string;
       label?: string;
-    },
+    }
   ) => void;
   onAddFile: (moduleId: string) => void;
   onRemoveFile: (moduleId: string, fileId: string) => void;
@@ -123,6 +131,7 @@ export function ModulesPanel({
   const [collapsedItems, setCollapsedItems] = useState<Record<string, boolean>>(
     {}
   );
+  const [draftPaths, setDraftPaths] = useState<Record<string, string>>({});
   const itemInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRef = useRef<string | null>(null);
   const moduleOrderMap = useMemo(() => {
@@ -192,6 +201,30 @@ export function ModulesPanel({
       }
     };
   }, [checklistFocusRequest, modules, onChecklistFocusRequestHandled]);
+
+  useEffect(() => {
+    const validFileIds = new Set<string>();
+    modules.forEach((moduleEntry) => {
+      if (moduleEntry.kind !== "fileContext") {
+        return;
+      }
+      moduleEntry.config.files.forEach((file) => {
+        validFileIds.add(file.id);
+      });
+    });
+    setDraftPaths((previous) => {
+      let mutated = false;
+      const next: Record<string, string> = {};
+      Object.entries(previous).forEach(([fileId, value]) => {
+        if (validFileIds.has(fileId)) {
+          next[fileId] = value;
+        } else {
+          mutated = true;
+        }
+      });
+      return mutated ? next : previous;
+    });
+  }, [modules]);
 
   const requestItemFocus = (itemId: string | null) => {
     if (!itemId) return;
@@ -507,6 +540,8 @@ export function ModulesPanel({
         activeChecklistItem={activeChecklistItem}
         requestItemFocus={requestItemFocus}
         moveFocusByOffset={moveFocusByOffset}
+        draftPaths={draftPaths}
+        setDraftPaths={setDraftPaths}
         isStructureMode={structureState.isStructureMode}
         structureSelectionId={structureSelectionId}
         onRequestEmptyCleanup={onRequestEmptyCleanup}
@@ -622,6 +657,8 @@ type ModuleCardProps = {
     currentId: string,
     offset: number
   ) => void;
+  draftPaths: Record<string, string>;
+  setDraftPaths: Dispatch<SetStateAction<Record<string, string>>>;
 };
 
 function ModuleCard({
@@ -656,6 +693,8 @@ function ModuleCard({
   activeChecklistItem,
   requestItemFocus,
   moveFocusByOffset,
+  draftPaths,
+  setDraftPaths,
 }: ModuleCardProps) {
   const insideHandlers = useChecklistInsideHandlers({
     moduleEntry,
@@ -723,6 +762,19 @@ function ModuleCard({
                   {moduleEntry.config.files.map((file, index) => {
                     const pathInputId = `${moduleEntry.id}-${file.id}-path`;
                     const labelInputId = `${moduleEntry.id}-${file.id}-label`;
+                    const hasDraftPath = Object.prototype.hasOwnProperty.call(
+                      draftPaths,
+                      file.id
+                    );
+                    const draftValue = hasDraftPath
+                      ? draftPaths[file.id]!
+                      : file.path ?? "";
+                    const normalizedDraftPath = draftValue.trim();
+                    const normalizedCurrentPath = (file.path ?? "").trim();
+                    const isApplyDisabled =
+                      disabled ||
+                      normalizedDraftPath.length === 0 ||
+                      normalizedDraftPath === normalizedCurrentPath;
                     return (
                       <div
                         key={file.id}
@@ -755,21 +807,68 @@ function ModuleCard({
                             >
                               Chemin ou référence
                             </label>
-                            <input
-                              id={pathInputId}
-                              type="text"
-                              className="w-full rounded border px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                              placeholder="@app/board/page.tsx"
-                              value={file.path}
-                              onChange={(event) =>
-                                fileContextHandlers.onFileChange(
-                                  moduleEntry.id,
-                                  file.id,
-                                  { path: event.target.value }
-                                )
-                              }
-                              disabled={disabled}
-                            />
+                            <div className="flex items-center gap-2">
+                              <div className="min-w-0 flex-1">
+                                <ProjectFileCombobox
+                                  value={draftValue ? draftValue : null}
+                                  triggerId={pathInputId}
+                                  onChange={(nextPath) => {
+                                    const normalizedNext = nextPath.trim();
+                                    const normalizedExisting =
+                                      (file.path ?? "").trim();
+                                    setDraftPaths((previous) => {
+                                      if (
+                                        normalizedNext === normalizedExisting &&
+                                        !Object.prototype.hasOwnProperty.call(
+                                          previous,
+                                          file.id
+                                        )
+                                      ) {
+                                        return previous;
+                                      }
+                                      if (normalizedNext === normalizedExisting) {
+                                        const next = { ...previous };
+                                        delete next[file.id];
+                                        return next;
+                                      }
+                                      return {
+                                        ...previous,
+                                        [file.id]: nextPath,
+                                      };
+                                    });
+                                  }}
+                                  disabled={disabled}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                className="inline-flex shrink-0 items-center gap-1 rounded border px-3 py-1 text-sm font-medium text-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+                                onClick={() => {
+                                  const nextPath = normalizedDraftPath;
+                                  fileContextHandlers.onFileChange(
+                                    moduleEntry.id,
+                                    file.id,
+                                    { path: nextPath }
+                                  );
+                                  setDraftPaths((previous) => {
+                                    if (
+                                      !Object.prototype.hasOwnProperty.call(
+                                        previous,
+                                        file.id
+                                      )
+                                    ) {
+                                      return previous;
+                                    }
+                                    const next = { ...previous };
+                                    delete next[file.id];
+                                    return next;
+                                  });
+                                }}
+                                disabled={isApplyDisabled}
+                              >
+                                Ajouter
+                              </button>
+                            </div>
                           </div>
                           <div className="space-y-1">
                             <label

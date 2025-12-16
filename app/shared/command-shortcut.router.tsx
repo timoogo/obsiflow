@@ -219,6 +219,29 @@ function describeDomNode(input: EventTarget | Element | null | undefined) {
   return parts.join("");
 }
 
+function eventHasComboboxInPath(event: KeyboardEvent) {
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  return path.some(
+    (node) =>
+      node instanceof HTMLElement &&
+      node.getAttribute("data-project-file-combobox") === "true"
+  );
+}
+
+function isEditingContext(event: KeyboardEvent) {
+  const target = event.target;
+  if (target instanceof HTMLElement) {
+    const tag = target.tagName.toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      return true;
+    }
+    if (target.isContentEditable) {
+      return true;
+    }
+  }
+  return eventHasComboboxInPath(event);
+}
+
 function resolveShortcutAction(event: KeyboardEvent): CommandShortcutAction | null {
   if (
     DELETE_KEYS.has(event.key) &&
@@ -532,6 +555,12 @@ export function CommandShortcutRouterProvider({
           debugInfo.reason = "inside-unhandled";
           flushLog();
         }
+        return;
+      }
+
+      if (DELETE_KEYS.has(event.key) && isEditingContext(event)) {
+        debugInfo.reason = "delete-target-text-input";
+        flushLog();
         return;
       }
   
