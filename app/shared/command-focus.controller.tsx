@@ -57,12 +57,21 @@ type ParticipantRecord = CommandFocusParticipantConfig;
 
 type ScopeParticipants = Map<string, ParticipantRecord>;
 
+type CommandFocusNavigationHandler = (direction: -1 | 1) => boolean;
+
+type CommandFocusNavigationHandlers = {
+  vertical?: CommandFocusNavigationHandler | null;
+  horizontal?: CommandFocusNavigationHandler | null;
+};
+
 type CommandFocusControllerContextValue = {
   activeScope: CommandFocusScopeId | null;
   activeParticipantId: string | null;
   isInsideParticipant: boolean;
   focusNextParticipant: () => boolean;
   focusPreviousParticipant: () => boolean;
+  focusNextHorizontalParticipant: () => boolean;
+  focusPreviousHorizontalParticipant: () => boolean;
   setActiveScope: (scopeId: CommandFocusScopeId | null) => void;
   setActiveParticipant: (
     scopeId: CommandFocusScopeId,
@@ -83,6 +92,10 @@ type CommandFocusControllerContextValue = {
     participantId: string,
     config: Partial<CommandFocusParticipantConfig>
   ) => void;
+  registerNavigationHandlers: (
+    scopeId: CommandFocusScopeId,
+    handlers: CommandFocusNavigationHandlers | null
+  ) => () => void;
 };
 
 const CommandFocusControllerContext =
@@ -102,6 +115,9 @@ export function CommandFocusControllerProvider({
     null
   );
   const [isInsideParticipant, setIsInsideParticipant] = useState(false);
+  const navigationHandlersRef = useRef<
+    Map<CommandFocusScopeId, CommandFocusNavigationHandlers>
+  >(new Map());
 
   const participantsRef = useRef(participantsByScope);
   useEffect(() => {
@@ -208,6 +224,49 @@ export function CommandFocusControllerProvider({
       });
     },
     []
+  );
+
+  const registerNavigationHandlers = useCallback(
+    (
+      scopeId: CommandFocusScopeId,
+      handlers: CommandFocusNavigationHandlers | null
+    ) => {
+      if (!scopeId) {
+        return () => undefined;
+      }
+      if (!handlers) {
+        navigationHandlersRef.current.delete(scopeId);
+        return () => undefined;
+      }
+      navigationHandlersRef.current.set(scopeId, handlers);
+      return () => {
+        const current = navigationHandlersRef.current.get(scopeId);
+        if (current === handlers) {
+          navigationHandlersRef.current.delete(scopeId);
+        }
+      };
+    },
+    []
+  );
+
+  const runNavigationHandler = useCallback(
+    (axis: "vertical" | "horizontal", direction: -1 | 1) => {
+      if (!activeScope) {
+        return false;
+      }
+      const handlers = navigationHandlersRef.current.get(activeScope);
+      if (!handlers) {
+        return false;
+      }
+      const handler =
+        axis === "horizontal" ? handlers.horizontal : handlers.vertical;
+      if (!handler) {
+        return false;
+      }
+      const result = handler(direction);
+      return result !== false;
+    },
+    [activeScope]
   );
 
   const setActiveScope = useCallback(
@@ -367,13 +426,43 @@ export function CommandFocusControllerProvider({
   );
 
   const focusNextParticipant = useCallback(
-    () => selectNeighbor(1),
-    [selectNeighbor]
+    () => {
+      if (runNavigationHandler("vertical", 1)) {
+        return true;
+      }
+      return selectNeighbor(1);
+    },
+    [runNavigationHandler, selectNeighbor]
   );
 
   const focusPreviousParticipant = useCallback(
-    () => selectNeighbor(-1),
-    [selectNeighbor]
+    () => {
+      if (runNavigationHandler("vertical", -1)) {
+        return true;
+      }
+      return selectNeighbor(-1);
+    },
+    [runNavigationHandler, selectNeighbor]
+  );
+
+  const focusNextHorizontalParticipant = useCallback(
+    () => {
+      if (runNavigationHandler("horizontal", 1)) {
+        return true;
+      }
+      return selectNeighbor(1);
+    },
+    [runNavigationHandler, selectNeighbor]
+  );
+
+  const focusPreviousHorizontalParticipant = useCallback(
+    () => {
+      if (runNavigationHandler("horizontal", -1)) {
+        return true;
+      }
+      return selectNeighbor(-1);
+    },
+    [runNavigationHandler, selectNeighbor]
   );
 
   useEffect(() => {
@@ -400,6 +489,8 @@ export function CommandFocusControllerProvider({
       isInsideParticipant,
       focusNextParticipant,
       focusPreviousParticipant,
+      focusNextHorizontalParticipant,
+      focusPreviousHorizontalParticipant,
       setActiveScope,
       setActiveParticipant,
       enterInside,
@@ -407,6 +498,7 @@ export function CommandFocusControllerProvider({
       sendInsideCommand,
       registerParticipant,
       updateParticipant,
+      registerNavigationHandlers,
     }),
     [
       activeScope,
@@ -415,8 +507,11 @@ export function CommandFocusControllerProvider({
       exitInside,
       focusNextParticipant,
       focusPreviousParticipant,
+      focusNextHorizontalParticipant,
+      focusPreviousHorizontalParticipant,
       isInsideParticipant,
       registerParticipant,
+      registerNavigationHandlers,
       sendInsideCommand,
       setActiveParticipant,
       setActiveScope,

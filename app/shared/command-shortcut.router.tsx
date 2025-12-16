@@ -201,6 +201,24 @@ function matchesScopeTarget(scopeId: string, target: EventTarget | null) {
   return Boolean(owner);
 }
 
+function describeDomNode(input: EventTarget | Element | null | undefined) {
+  if (!input) {
+    return "null";
+  }
+  if (!(input instanceof HTMLElement)) {
+    return String(input);
+  }
+  const parts = [input.tagName];
+  if (input.id) {
+    parts.push(`#${input.id}`);
+  }
+  const scope = input.getAttribute("data-command-scope");
+  if (scope) {
+    parts.push(`(scope=${scope})`);
+  }
+  return parts.join("");
+}
+
 function resolveShortcutAction(event: KeyboardEvent): CommandShortcutAction | null {
   if (
     DELETE_KEYS.has(event.key) &&
@@ -256,6 +274,8 @@ export function CommandShortcutRouterProvider({
     isInsideParticipant,
     focusNextParticipant,
     focusPreviousParticipant,
+    focusNextHorizontalParticipant,
+    focusPreviousHorizontalParticipant,
     enterInside,
     exitInside,
     sendInsideCommand,
@@ -346,22 +366,28 @@ export function CommandShortcutRouterProvider({
     (event: KeyboardEvent):
       | { action: string; handled: boolean }
       | null => {
-      if (
-        matchShortcut(event, FOCUS_SHORTCUTS.NEXT) ||
-        matchShortcut(event, FOCUS_SHORTCUTS.NEXT_HORIZONTAL)
-      ) {
+      if (matchShortcut(event, FOCUS_SHORTCUTS.NEXT)) {
         return {
-          action: "focus:next-participant",
+          action: "focus:next-vertical",
           handled: focusNextParticipant(),
         };
       }
-      if (
-        matchShortcut(event, FOCUS_SHORTCUTS.PREV) ||
-        matchShortcut(event, FOCUS_SHORTCUTS.PREV_HORIZONTAL)
-      ) {
+      if (matchShortcut(event, FOCUS_SHORTCUTS.PREV)) {
         return {
-          action: "focus:previous-participant",
+          action: "focus:previous-vertical",
           handled: focusPreviousParticipant(),
+        };
+      }
+      if (matchShortcut(event, FOCUS_SHORTCUTS.NEXT_HORIZONTAL)) {
+        return {
+          action: "focus:next-horizontal",
+          handled: focusNextHorizontalParticipant(),
+        };
+      }
+      if (matchShortcut(event, FOCUS_SHORTCUTS.PREV_HORIZONTAL)) {
+        return {
+          action: "focus:previous-horizontal",
+          handled: focusPreviousHorizontalParticipant(),
         };
       }
       if (
@@ -427,6 +453,16 @@ export function CommandShortcutRouterProvider({
         isInsideParticipant,
       } = focusStateRef.current;
       const eventTarget = event.target;
+      const activeElement =
+        typeof document !== "undefined" ? document.activeElement : null;
+      console.log(
+        "[Keyboard] keydown",
+        describeCombo(event),
+        "target=",
+        describeDomNode(eventTarget),
+        "activeElement=",
+        describeDomNode(activeElement)
+      );
       const debugInfo = {
         key: event.key,
         code: event.code,
@@ -439,6 +475,8 @@ export function CommandShortcutRouterProvider({
           eventTarget && eventTarget instanceof HTMLElement
             ? eventTarget.tagName
             : null,
+        targetNode: describeDomNode(eventTarget),
+        activeElement: describeDomNode(activeElement),
         activeScope: scopeId,
         activeParticipantId,
         isInsideParticipant,
@@ -457,6 +495,8 @@ export function CommandShortcutRouterProvider({
           "executed=" + debugInfo.executed,
           "reason=" + (debugInfo.reason ?? "null"),
           "scope=" + debugInfo.activeScope,
+          "target=" + debugInfo.targetNode,
+          "activeElement=" + debugInfo.activeElement,
           "participant=" + (debugInfo.activeParticipantId ?? "null")
         );
       };

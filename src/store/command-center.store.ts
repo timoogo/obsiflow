@@ -11,6 +11,23 @@ import type {
 import { getAvailableActions } from "@/command/command.registry";
 import { logToExternal } from "@/lib/logging/external-logger";
 
+function describeDebugElement(node: Element | null | undefined) {
+  if (!node) {
+    return "null";
+  }
+  const parts = [node.tagName];
+  if ("id" in node && node.id) {
+    parts.push(`#${node.id}`);
+  }
+  if (node instanceof HTMLElement) {
+    const scope = node.getAttribute("data-command-scope");
+    if (scope) {
+      parts.push(`(scope=${scope})`);
+    }
+  }
+  return parts.join("");
+}
+
 export type ColumnPickerOption = {
   id: string;
   label: string;
@@ -247,6 +264,21 @@ const useCommandCenterStore = create<CommandCenterState>((set, get) => ({
       boardDomainGateway: state.boardDomainGateway ?? undefined,
     };
     const availableActions = getAvailableActions(executionContext);
+    const availableActionIds = availableActions.map((entry) => entry.id);
+    const activeElementDesc =
+      typeof document === "undefined"
+        ? "no-document"
+        : describeDebugElement(document.activeElement);
+    console.log("[CommandCenter] executeCommandById", {
+      actionId,
+      scope: executionContext.scope,
+      context: executionContext.context,
+      activeCardId: executionContext.activeCardId ?? null,
+      focusedCardId: executionContext.focusedCardId ?? null,
+      available: availableActionIds,
+      hasGateway: Boolean(executionContext.boardDomainGateway),
+      activeElement: activeElementDesc,
+    });
     logToExternal(
       "COMMAND",
       "DEBUG",
@@ -261,8 +293,21 @@ const useCommandCenterStore = create<CommandCenterState>((set, get) => ({
         "WARN",
         `executeCommandById: action ${actionId} introuvable (scope=${executionContext.scope}, context=${executionContext.context})`
       );
+      console.warn("[CommandCenter] executeCommandById ignored", {
+        actionId,
+        reason: "not-found",
+        scope: executionContext.scope,
+        context: executionContext.context,
+        available: availableActionIds,
+      });
       return false;
     }
+    console.log("[CommandCenter] executeCommandById run", {
+      actionId,
+      scope: executionContext.scope,
+      context: executionContext.context,
+      targetActionId: action.id,
+    });
     try {
       const result = action.run(executionContext);
       Promise.resolve(result).catch((error) => {

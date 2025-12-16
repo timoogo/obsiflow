@@ -3,6 +3,23 @@ import type { BoardState } from "@/domain/card.domain";
 import { logToExternal } from "@/lib/logging/external-logger";
 import type { CommandExecutionContext, CommandAction } from "./command.types";
 
+function describeDomElement(node: Element | null | undefined) {
+  if (!node) {
+    return "null";
+  }
+  const parts = [node.tagName];
+  if ("id" in node && node.id) {
+    parts.push(`#${node.id}`);
+  }
+  if (node instanceof HTMLElement) {
+    const scope = node.getAttribute("data-command-scope");
+    if (scope) {
+      parts.push(`(scope=${scope})`);
+    }
+  }
+  return parts.join("");
+}
+
 const CARD_ACTION_GROUP = "Actions de la card";
 
 function getCardActions(
@@ -411,11 +428,25 @@ function moveActiveCardToNeighbor(
       return null;
     }
 
-    return runBaseAction("card", "move", ctx, {
+    const nextCtx = runBaseAction("card", "move", ctx, {
       resourceId: card.id,
       toParentId: targetColumnId,
       position: { kind: "bottom" },
     });
+    const activeElementDesc =
+      typeof document === "undefined"
+        ? "no-document"
+        : describeDomElement(document.activeElement);
+    console.log("[CommandCenter] moveActiveCardToNeighbor", {
+      cardId: card.id,
+      fromColumnId: card.columnId,
+      toColumnId: targetColumnId,
+      scope: executionContext.scope,
+      activeCardId: executionContext.activeCardId ?? null,
+      focusedCardId: executionContext.focusedCardId ?? null,
+      activeElement: activeElementDesc,
+    });
+    return nextCtx;
   });
 }
 

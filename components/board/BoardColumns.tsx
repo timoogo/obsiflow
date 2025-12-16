@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 import { useCommandFocusController, useCommandFocusParticipant } from "@/app/shared/command-focus.controller";
 import type { BoardDTO } from "@/lib/vault/types";
@@ -78,6 +78,7 @@ function BoardCard({
     id: card.id,
     order,
   });
+  const cardRef = useRef<HTMLElement | null>(null);
 
   const handleCommandFocus = useCallback(() => {
     onCommandFocus(card.id);
@@ -90,10 +91,34 @@ function BoardCard({
     onCardFocus?.(card, currentColumnId);
   }, [card, currentColumnId, isActive, onCardFocus]);
 
+  useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    if (typeof document === "undefined") {
+      return;
+    }
+    const node = cardRef.current;
+    if (!node) {
+      return;
+    }
+    if (document.activeElement === node) {
+      return;
+    }
+    try {
+      node.focus({ preventScroll: true });
+    } catch {
+      node.focus();
+    }
+  }, [isActive]);
+
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <article
+          ref={(node) => {
+            cardRef.current = node;
+          }}
           className={`rounded-md border bg-background p-3 text-sm shadow-sm transition ${
             isActive ? "border-primary ring-2 ring-primary/40" : "hover:border-primary"
           }`}

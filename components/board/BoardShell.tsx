@@ -71,6 +71,14 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const [isReloading, setIsReloading] = useState(false);
   const autoOpenCardIdRef = useRef<string | null>(null);
   const boardStateRef = useRef<BoardWithContext | null>(initialBoard);
+  const cardPositionRef = useRef<
+    Map<
+      string,
+      { columnId: string; columnIndex: number; cardIndex: number }
+    >
+  >(new Map());
+  const columnStructureRef = useRef<Array<{ id: string; cards: string[] }>>([]);
+  const activeParticipantRef = useRef<string | null>(null);
   const [createDialogState, setCreateDialogState] = useState<{
     open: boolean;
     columnId: string | null;
@@ -91,7 +99,12 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     activeParticipantId,
     setActiveScope,
     setActiveParticipant,
+    registerNavigationHandlers,
   } = useCommandFocusController();
+
+  useEffect(() => {
+    activeParticipantRef.current = activeParticipantId ?? null;
+  }, [activeParticipantId]);
 
   useEffect(() => {
     setBoard(initialBoard);
@@ -190,6 +203,22 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       })
       .filter((column): column is ColumnView => Boolean(column));
   }, [board]);
+
+  useEffect(() => {
+    const positions = new Map<
+      string,
+      { columnId: string; columnIndex: number; cardIndex: number }
+    >();
+    const structure = columns.map((column, columnIndex) => {
+      const cardIds = column.cards.map((card, cardIndex) => {
+        positions.set(card.id, { columnId: column.id, columnIndex, cardIndex });
+        return card.id;
+      });
+      return { id: column.id, cards: cardIds };
+    });
+    cardPositionRef.current = positions;
+    columnStructureRef.current = structure;
+  }, [columns]);
 
   const flatNodes = useMemo<CardView[]>(() => {
     if (!board) return [];
@@ -388,6 +417,87 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     },
     [boardIdentifier, projectId, setCardContext, setFocusedCard]
   );
+
+  const handleVerticalNavigation = useCallback(
+    (direction: -1 | 1) => {
+      const activeId = activeParticipantRef.current;
+      if (!activeId) {
+        return false;
+      }
+      const metadata = cardPositionRef.current.get(activeId);
+      if (!metadata) {
+        return false;
+      }
+      const columnStructure = columnStructureRef.current[metadata.columnIndex];
+      if (!columnStructure || columnStructure.cards.length === 0) {
+        return false;
+      }
+      const targetIndex = Math.min(
+        columnStructure.cards.length - 1,
+        Math.max(0, metadata.cardIndex + direction)
+      );
+      if (
+        targetIndex === metadata.cardIndex ||
+        targetIndex < 0 ||
+        targetIndex >= columnStructure.cards.length
+      ) {
+        return false;
+      }
+      const targetCardId = columnStructure.cards[targetIndex];
+      if (!targetCardId) {
+        return false;
+      }
+      setActiveParticipant(BOARD_SCOPE_ID, targetCardId);
+      return true;
+    },
+    [setActiveParticipant]
+  );
+
+  const handleHorizontalNavigation = useCallback(
+    (direction: -1 | 1) => {
+      const activeId = activeParticipantRef.current;
+      if (!activeId) {
+        return false;
+      }
+      const metadata = cardPositionRef.current.get(activeId);
+      if (!metadata) {
+        return false;
+      }
+      const structures = columnStructureRef.current;
+      let targetColumnIndex = metadata.columnIndex + direction;
+      while (
+        targetColumnIndex >= 0 &&
+        targetColumnIndex < structures.length
+      ) {
+        const candidate = structures[targetColumnIndex];
+        if (candidate && candidate.cards.length > 0) {
+          const targetCardIndex = Math.min(
+            candidate.cards.length - 1,
+            metadata.cardIndex
+          );
+          const targetCardId = candidate.cards[targetCardIndex];
+          if (targetCardId) {
+            setActiveParticipant(BOARD_SCOPE_ID, targetCardId);
+            return true;
+          }
+        }
+        targetColumnIndex += direction;
+      }
+      return false;
+    },
+    [setActiveParticipant]
+  );
+
+  useEffect(() => {
+    return registerNavigationHandlers(BOARD_SCOPE_ID, {
+      vertical: handleVerticalNavigation,
+      horizontal: handleHorizontalNavigation,
+    });
+  }, [
+    handleHorizontalNavigation,
+    handleVerticalNavigation,
+    registerNavigationHandlers,
+  ]);
 
   useEffect(() => {
     if (activeScope !== BOARD_SCOPE_ID) {
