@@ -150,19 +150,21 @@ function removeFilterPrefix(value: string): string {
 }
 
 type ProjectFileComboboxProps = {
+  projectId: string;
   value: string | null;
   onChange: (next: string) => void;
   placeholder?: string;
   disabled?: boolean;
-  triggerId?: string;
+  id?: string;
 };
 
 export function ProjectFileCombobox({
+  projectId,
   value,
   onChange,
   placeholder = DEFAULT_PLACEHOLDER,
   disabled,
-  triggerId,
+  id,
 }: ProjectFileComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -183,11 +185,22 @@ export function ProjectFileCombobox({
     setError(null);
 
     try {
+      const trimmedProjectId = projectId.trim();
+      if (!trimmedProjectId) {
+        if (fetchCounterRef.current === requestId) {
+          setItems([]);
+          setError("projectId manquant.");
+          setIsLoading(false);
+        }
+        return;
+      }
+
       const params = new URLSearchParams();
       if (needle.trim().length > 0) {
         params.set("query", needle.trim());
       }
       params.set("limit", FETCH_LIMIT.toString());
+      params.set("projectId", trimmedProjectId);
 
       const response = await fetch(
         `/api/obsiflow/context-files/files?${params.toString()}`,
@@ -230,7 +243,19 @@ export function ProjectFileCombobox({
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [projectId]);
+
+  useEffect(() => {
+    const trimmedProjectId = projectId?.trim();
+    if (!trimmedProjectId) {
+      setItems([]);
+      setError("projectId manquant.");
+    } else {
+      setError((previous) =>
+        previous === "projectId manquant." ? null : previous
+      );
+    }
+  }, [projectId]);
 
   useEffect(() => {
     if (!open) {
@@ -335,7 +360,7 @@ export function ProjectFileCombobox({
           type="button"
           role="combobox"
           aria-expanded={open}
-          id={triggerId}
+          id={id}
           className="inline-flex w-full items-center justify-between rounded border px-3 py-1 text-left text-sm focus:outline-none focus:ring-2 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
           disabled={disabled}
           data-project-file-combobox="true"

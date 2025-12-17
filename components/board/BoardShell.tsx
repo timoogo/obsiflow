@@ -86,7 +86,6 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const repoPath = board?.repoPath ?? null;
   const setFocusedCard = useCommandCenterStore((state) => state.setFocusedCard);
   const setCardContext = useCommandCenterStore((state) => state.setCardContext);
   const registerBoardDomainGateway = useCommandCenterStore(
@@ -284,22 +283,37 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     setActiveScope,
   ]);
 
-  const openCardPathInObsidian = useCallback(
-    (relativePath?: string | null) => {
-      if (!relativePath || !repoPath || typeof window === "undefined") {
+  const openCardInObsidian = useCallback(
+    async (relativePath?: string | null) => {
+      if (!projectId || !relativePath) {
         return;
       }
-
-      const sanitizedRoot = repoPath.replace(/\/+$/, "");
-      const sanitizedRelative = relativePath.replace(/^\/+/, "");
-
-      const targetPath = `${sanitizedRoot}/${sanitizedRelative}`;
-      const url = `obsidian://open?path=${encodeURIComponent(targetPath)}`;
-
-      // Important : ne PAS utiliser window.open(url)
-      window.location.href = url;
+      const sanitizedPath = relativePath.trim();
+      if (!sanitizedPath) {
+        return;
+      }
+      try {
+        const response = await fetch("/api/obsidian/open-card", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId,
+            relativePath: sanitizedPath,
+          }),
+        });
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null);
+          const message =
+            payload && typeof payload === "object" && "error" in payload
+              ? (payload as { error?: string }).error ?? "Unknown error"
+              : "Unknown error";
+          console.error("[BoardShell] openCardInObsidian failed", message);
+        }
+      } catch (error) {
+        console.error("[BoardShell] openCardInObsidian error", error);
+      }
     },
-    [repoPath],
+    [projectId],
   );
   
 
@@ -809,7 +823,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         onOpenCard={handleOpenCard}
         onMoveCard={handleMoveCard}
         onDeleteCard={handleDeleteCard}
-        onOpenInObsidian={(card) => openCardPathInObsidian(card.path)}
+        onOpenInObsidian={(card) => openCardInObsidian(card.path)}
         onCardFocus={handleCardFocus}
         onColumnCreateCard={handleCreateCardInColumn}
         isBusy={isMutating || isReloading}
@@ -832,7 +846,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
                   "INFO",
                   `open_in_obsidian (source=dialog) path=${selectedCard.path} id=${selectedCard.id} column=${selectedCard.columnId}`
                 );
-                openCardPathInObsidian(selectedCard.path);
+                openCardInObsidian(selectedCard.path);
               }
             : undefined
         }

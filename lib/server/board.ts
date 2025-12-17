@@ -19,20 +19,15 @@ import {
   type CardsOrderMap,
 } from "./board/card-order";
 import type { BoardDTO } from "@/lib/vault/types";
-import workspaces from "@/workspaces.json";
-
-type WorkspaceEntry = {
-  id?: string;
-  projectId?: string;
-  label?: string;
-  name?: string;
-  settingsPath: string;
-};
-
-const typedWorkspaces = workspaces as WorkspaceEntry[];
+import {
+  getRepoRootPath,
+  getVaultSettingsPath,
+  listWorkspaceConfigs,
+} from "@/lib/workspaces/registry";
+import type { WorkspaceConfig } from "@/lib/workspaces/types";
 
 export function resolveDefaultProjectId(): string {
-  const workspace = typedWorkspaces[0];
+  const workspace = listWorkspaceConfigs()[0];
   if (!workspace) {
     throw new Error("No workspace defined in workspaces.json");
   }
@@ -40,7 +35,6 @@ export function resolveDefaultProjectId(): string {
     workspace.id ??
     workspace.projectId ??
     workspace.label ??
-    workspace.name ??
     "default"
   );
 }
@@ -63,21 +57,11 @@ export async function readMarkdown(filePath: string) {
 }
 
 export async function getProjectSettings(projectId: string) {
-  const workspace = typedWorkspaces.find(
-    (entry) => entry.id === projectId || entry.projectId === projectId
-  );
-  if (!workspace) {
-    throw new Error(`Workspace not found for project '${projectId}'`);
-  }
-
-  const settingsPath = workspace.settingsPath;
+  const settingsPath = getVaultSettingsPath(projectId);
   const settingsDir = path.dirname(settingsPath);
   const { frontmatter } = await readMarkdown(settingsPath);
 
-  const repoPath = String(frontmatter.repoPath ?? "");
-  if (!repoPath) {
-    throw new Error(`Missing repoPath in ${settingsPath}`);
-  }
+  const repoPath = getRepoRootPath(projectId);
 
   const projectRootSetting =
     typeof frontmatter.projectRoot === "string"
@@ -398,9 +382,10 @@ async function resolveBoardContext(board: FilesystemBoardDescriptor) {
 function findWorkspaceForBoard(boardPath: string) {
   const normalizedBoardPath = path.resolve(boardPath);
 
-  for (const entry of typedWorkspaces) {
-    if (!entry.settingsPath) continue;
-    const workspaceRoot = path.resolve(path.dirname(entry.settingsPath));
+  for (const entry of listWorkspaceConfigs()) {
+    const settingsPath = entry.vault?.settingsPath;
+    if (!settingsPath) continue;
+    const workspaceRoot = path.resolve(path.dirname(settingsPath));
     if (isPathInside(workspaceRoot, normalizedBoardPath)) {
       return { entry, workspaceRoot };
     }
@@ -411,20 +396,16 @@ function findWorkspaceForBoard(boardPath: string) {
   );
 }
 
-function resolveWorkspaceProjectId(entry: WorkspaceEntry) {
+function resolveWorkspaceProjectId(entry: WorkspaceConfig) {
   const projectId = entry.id ?? entry.projectId;
-
   if (!projectId) {
-    throw new Error(
-      `Workspace entry (${entry.settingsPath}) is missing both 'id' and 'projectId'`
-    );
+    throw new Error(`Workspace entry is missing an id`);
   }
-
   return projectId;
 }
 
-function resolveWorkspaceName(entry: WorkspaceEntry, fallback: string) {
-  return entry.label ?? entry.name ?? fallback;
+function resolveWorkspaceName(entry: WorkspaceConfig, fallback: string) {
+  return entry.label ?? fallback;
 }
 
 function isPathInside(parent: string, child: string) {

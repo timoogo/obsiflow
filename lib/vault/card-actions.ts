@@ -2,32 +2,12 @@ import fs from "fs/promises";
 import path from "path";
 import matter from "gray-matter";
 import { getCardTemplate, getAddonTemplate } from "./templates";
-import workspaces from "@/workspaces.json";
 import crypto from "crypto";
+import { getVaultRootPath } from "@/lib/workspaces/registry";
 
 // Helper to get project base path
 export function getProjectAbsPath(projectId: string): string {
-  const workspace = workspaces.find(
-    (ws) =>
-      ws.id === projectId ||
-      ws.label === projectId ||
-      // au cas où tu ajoutes plus tard un champ projectId
-      (ws as any).projectId === projectId
-  );
-
-  if (!workspace) {
-    throw new Error(`Workspace not found for project '${projectId}'`);
-  }
-
-  // settingsPath peut être absolu (c'est ton cas) ou relatif
-  const settingsAbsPath = path.isAbsolute(workspace.settingsPath)
-    ? workspace.settingsPath
-    : path.join(process.cwd(), workspace.settingsPath);
-
-  // Le projet = le dossier qui contient _global_settings.md
-  const projectRoot = path.dirname(settingsAbsPath);
-
-  return projectRoot;
+  return getVaultRootPath(projectId);
 }
 
 

@@ -2,11 +2,21 @@
   {
     "id": "therese-v3",
     "label": "therese-gaultier.com-v3",
-    "settingsPath": "/home/timogo/Documents/obsiflow-vaults/therese-gaultier.com-v3/_global_settings.md"
+    "vault": {
+      "settingsPath": "/home/timogo/Documents/obsiflow-vaults/therese-gaultier.com-v3/_global_settings.md"
+    },
+    "repo": {
+      "rootPath": "/home/timogo/Documents/projects/therese-gaultier.com-v3"
+    }
   },
   {
     "id": "test2",
-    "settingsPath": "/home/timogo/Documents/obsiflow-vaults/test2/_global_settings.md",
-    "label": "Mon projet exemple"
+    "label": "Mon projet exemple",
+    "vault": {
+      "settingsPath": "/home/timogo/Documents/obsiflow-vaults/test2/_global_settings.md"
+    },
+    "repo": {
+      "rootPath": "/home/timogo/Documents/projects/obsiflow"
+    }
   }
 ]

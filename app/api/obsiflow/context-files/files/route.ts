@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import path from "path";
 import { promises as fs } from "fs";
+import { getRepoRootPath } from "@/lib/workspaces/registry";
 
 const EXCLUDED_DIRS = new Set([
   "node_modules",
@@ -21,13 +22,13 @@ const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 const CACHE_TTL_MS = 60_000;
 
-type FilesCache = {
+type ProjectFilesCache = {
   files: string[];
   timestamp: number;
 };
 
-let cachedFiles: FilesCache | null = null;
-let loadingPromise: Promise<string[]> | null = null;
+const projectFilesCache = new Map<string, ProjectFilesCache>();
+const loadingPromises = new Map<string, Promise<string[]>>();
 
 function toAlias(relativePath: string): string {
   const normalized = relativePath.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -46,7 +47,7 @@ function shouldIncludeFile(fileName: string): boolean {
   return ALLOWED_EXTENSIONS.has(extension);
 }
 
-async function walk(dir: string, acc: string[]): Promise<void> {
+async function walk(dir: string, repoRoot: string, acc: string[]): Promise<void> {
   const entries = await fs.readdir(dir, { withFileTypes: true });
 
   for (const entry of entries) {
@@ -54,7 +55,7 @@ async function walk(dir: string, acc: string[]): Promise<void> {
       if (shouldSkipDirectory(entry.name)) {
         continue;
       }
-      await walk(path.join(dir, entry.name), acc);
+      await walk(path.join(dir, entry.name), repoRoot, acc);
       continue;
     }
 
@@ -62,33 +63,39 @@ async function walk(dir: string, acc: string[]): Promise<void> {
       continue;
     }
 
-    const relativePath = path.relative(process.cwd(), path.join(dir, entry.name));
+    const relativePath = path.relative(repoRoot, path.join(dir, entry.name));
     acc.push(toAlias(relativePath));
   }
 }
 
-async function loadFiles(): Promise<string[]> {
+async function loadFiles(
+  projectId: string,
+  repoRoot: string
+): Promise<string[]> {
   const now = Date.now();
-  if (cachedFiles && now - cachedFiles.timestamp < CACHE_TTL_MS) {
-    return cachedFiles.files;
+  const cached = projectFilesCache.get(projectId);
+  if (cached && now - cached.timestamp < CACHE_TTL_MS) {
+    return cached.files;
   }
 
-  if (loadingPromise) {
-    return loadingPromise;
+  if (loadingPromises.has(projectId)) {
+    return loadingPromises.get(projectId)!;
   }
 
-  loadingPromise = (async () => {
+  const promise = (async () => {
     const acc: string[] = [];
-    await walk(process.cwd(), acc);
+    await walk(repoRoot, repoRoot, acc);
     acc.sort((a, b) => a.localeCompare(b));
-    cachedFiles = { files: acc, timestamp: Date.now() };
-    return cachedFiles.files;
+    const entry = { files: acc, timestamp: Date.now() };
+    projectFilesCache.set(projectId, entry);
+    return entry.files;
   })();
 
+  loadingPromises.set(projectId, promise);
   try {
-    return await loadingPromise;
+    return await promise;
   } finally {
-    loadingPromise = null;
+    loadingPromises.delete(projectId);
   }
 }
 
@@ -132,10 +139,29 @@ function rankPath(pathValue: string, query: string): number {
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
+    const projectId = url.searchParams.get("projectId")?.trim() ?? "";
+    if (!projectId) {
+      return NextResponse.json(
+        { error: "Le paramètre projectId est requis." },
+        { status: 400 }
+      );
+    }
+
     const query = url.searchParams.get("query")?.trim() ?? "";
     const limit = clampLimit(url.searchParams.get("limit"));
 
-    const allFiles = await loadFiles();
+    let repoRoot: string;
+    try {
+      repoRoot = getRepoRootPath(projectId);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Impossible de résoudre le repo du projet.";
+      return NextResponse.json({ error: message }, { status: 400 });
+    }
+
+    const allFiles = await loadFiles(projectId, repoRoot);
     const normalizedQuery = query.toLowerCase();
 
     const filtered = query

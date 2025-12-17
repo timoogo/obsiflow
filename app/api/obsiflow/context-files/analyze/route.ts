@@ -6,8 +6,7 @@ import {
   extractTopLevelSymbols,
   updateContextFileEmbed,
 } from "@/lib/context-files/analyzer";
-
-const WORKSPACE_ROOT = path.resolve(process.cwd());
+import { getRepoRootPath } from "@/lib/workspaces/registry";
 const ALLOWED_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);
 
 type AnalyzeRequestBody = {
@@ -27,10 +26,14 @@ type AnalyzeResponsePayload = {
     functionsAdded: number;
     constantsAdded: number;
   };
+  symbols?: {
+    functions: { name: string; documented?: boolean }[];
+    constants: { name: string; documented?: boolean }[];
+  };
   error?: string;
 };
 
-function resolveWorkspaceFilePath(requestedPath: string) {
+function resolveRepoFilePath(repoRoot: string, requestedPath: string) {
   let normalized = requestedPath.trim();
   if (normalized.startsWith("@/")) {
     normalized = normalized.slice(2);
@@ -41,8 +44,8 @@ function resolveWorkspaceFilePath(requestedPath: string) {
   if (!normalized) {
     throw new Error("Le chemin du fichier est requis.");
   }
-  const absolutePath = path.resolve(WORKSPACE_ROOT, normalized);
-  const relative = path.relative(WORKSPACE_ROOT, absolutePath);
+  const absolutePath = path.resolve(repoRoot, normalized);
+  const relative = path.relative(repoRoot, absolutePath);
   if (
     relative.startsWith("..") ||
     path.isAbsolute(relative)
@@ -50,6 +53,53 @@ function resolveWorkspaceFilePath(requestedPath: string) {
     throw new Error("Chemin de fichier invalide.");
   }
   return absolutePath;
+}
+
+type DocumentedSymbols = {
+  functions: Set<string>;
+  constants: Set<string>;
+};
+
+async function readDocumentedSymbols(filePath: string): Promise<DocumentedSymbols> {
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    const normalized = raw.replace(/\r\n/g, "\n");
+    const lines = normalized.split("\n");
+    const documented: DocumentedSymbols = {
+      functions: new Set<string>(),
+      constants: new Set<string>(),
+    };
+    let currentSection: "functions" | "constants" | null = null;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const lower = trimmed.toLowerCase();
+      if (lower === "## functions") {
+        currentSection = "functions";
+        continue;
+      }
+      if (lower === "## constants") {
+        currentSection = "constants";
+        continue;
+      }
+      if (trimmed.startsWith("## ")) {
+        currentSection = null;
+        continue;
+      }
+      if (!currentSection) {
+        continue;
+      }
+      const headingMatch = trimmed.match(/^###\s+(.+?)\s*$/);
+      if (headingMatch) {
+        documented[currentSection].add(headingMatch[1]);
+      }
+    }
+    return documented;
+  } catch {
+    return {
+      functions: new Set<string>(),
+      constants: new Set<string>(),
+    };
+  }
 }
 
 export async function POST(request: Request) {
@@ -68,9 +118,20 @@ export async function POST(request: Request) {
       );
     }
 
+    let repoRoot: string;
+    try {
+      repoRoot = getRepoRootPath(projectId);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Impossible de résoudre le repo du projet.";
+      return NextResponse.json({ error: message }, { status: 400 });
+    }
+
     let sourcePath: string;
     try {
-      sourcePath = resolveWorkspaceFilePath(requestedPath);
+      sourcePath = resolveRepoFilePath(repoRoot, requestedPath);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Chemin de fichier invalide.";
@@ -92,7 +153,7 @@ export async function POST(request: Request) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === "ENOENT") {
         return NextResponse.json(
-          { error: "Fichier source introuvable." },
+          { error: "Fichier repo introuvable." },
           { status: 404 }
         );
       }
@@ -110,6 +171,7 @@ export async function POST(request: Request) {
       ensureResult.filePath,
       symbols
     );
+    const documentedSymbols = await readDocumentedSymbols(ensureResult.filePath);
 
     const payload: AnalyzeResponsePayload = {
       ok: true,
@@ -120,6 +182,16 @@ export async function POST(request: Request) {
         constantsFound: symbols.constants.length,
         functionsAdded: updateResult.stats.functionsAdded,
         constantsAdded: updateResult.stats.constantsAdded,
+      },
+      symbols: {
+        functions: symbols.functions.map((name) => ({
+          name,
+          documented: documentedSymbols.functions.has(name),
+        })),
+        constants: symbols.constants.map((name) => ({
+          name,
+          documented: documentedSymbols.constants.has(name),
+        })),
       },
     };
 

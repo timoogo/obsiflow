@@ -1,17 +1,40 @@
 import { promises as fs } from "fs";
 import path from "path";
 import { NextResponse } from "next/server";
+import { normalizeWorkspaceEntry } from "@/lib/workspaces/normalizer";
+import {
+  invalidateWorkspacesCache,
+  listWorkspaceConfigs,
+} from "@/lib/workspaces/registry";
+import type {
+  WorkspaceConfig,
+  WorkspaceConfigLegacy,
+} from "@/lib/workspaces/types";
 
 const WORKSPACES_FILE_PATH = path.join(process.cwd(), "workspaces.json");
 
-async function readWorkspaces(): Promise<unknown[]> {
+type CreateWorkspacePayload = {
+  id?: unknown;
+  label?: unknown;
+  description?: unknown;
+  vault?: { settingsPath?: unknown };
+  repo?: { rootPath?: unknown };
+  settingsPath?: unknown;
+  repoPath?: unknown;
+};
+
+function extractString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+async function readWorkspaces(): Promise<WorkspaceConfigLegacy[]> {
   try {
     const raw = await fs.readFile(WORKSPACES_FILE_PATH, "utf-8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
       throw new Error("Le fichier workspaces.json doit contenir un tableau.");
     }
-    return parsed;
+    return parsed as WorkspaceConfigLegacy[];
   } catch (error) {
     const nodeError = error as NodeJS.ErrnoException;
     if (nodeError?.code === "ENOENT") {
@@ -21,95 +44,159 @@ async function readWorkspaces(): Promise<unknown[]> {
   }
 }
 
-async function writeWorkspaces(workspaces: unknown[]): Promise<void> {
+function serializeWorkspaceConfig(
+  workspace: WorkspaceConfig
+): WorkspaceConfigLegacy {
+  return {
+    id: workspace.id,
+    label: workspace.label,
+    description: workspace.description,
+    projectId: workspace.projectId,
+    vault: {
+      settingsPath: workspace.vault.settingsPath,
+    },
+    repo: {
+      rootPath: workspace.repo.rootPath,
+    },
+  };
+}
+
+async function writeWorkspaces(
+  workspaces: WorkspaceConfigLegacy[]
+): Promise<void> {
   const serialized = `${JSON.stringify(workspaces, null, 2)}\n`;
   await fs.writeFile(WORKSPACES_FILE_PATH, serialized, "utf-8");
 }
 
-function extractString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
+export async function GET() {
+  const workspaces = listWorkspaceConfigs();
+  return NextResponse.json(workspaces);
 }
 
 export async function POST(request: Request) {
-  let payload: unknown;
+  let payload: CreateWorkspacePayload;
   try {
-    payload = await request.json();
+    payload = (await request.json()) as CreateWorkspacePayload;
   } catch {
     return NextResponse.json(
       { error: "Corps de requête invalide." },
-      { status: 400 },
+      { status: 400 }
     );
   }
 
   if (!payload || typeof payload !== "object") {
     return NextResponse.json(
       { error: "Corps de requête invalide." },
-      { status: 400 },
+      { status: 400 }
     );
   }
 
-  const id = extractString((payload as { id?: unknown }).id);
-  const settingsPath = extractString(
-    (payload as { settingsPath?: unknown }).settingsPath,
-  );
-  const label = extractString((payload as { label?: unknown }).label);
+  const id = extractString(payload.id);
+  const label = extractString(payload.label);
+  const description = extractString(payload.description);
+  const vaultSettingsPath =
+    extractString(payload.vault?.settingsPath) ||
+    extractString(payload.settingsPath);
+  const repoRootPath =
+    extractString(payload.repo?.rootPath) || extractString(payload.repoPath);
 
   if (!id) {
     return NextResponse.json(
       { error: "Le champ id est obligatoire." },
-      { status: 400 },
+      { status: 400 }
     );
   }
 
-  if (!settingsPath) {
+  if (!vaultSettingsPath) {
     return NextResponse.json(
-      { error: "Le champ settingsPath est obligatoire." },
-      { status: 400 },
+      { error: "Le champ vault.settingsPath est obligatoire." },
+      { status: 400 }
     );
   }
 
-  const newWorkspace: { id: string; settingsPath: string; label?: string } = {
+  if (!repoRootPath) {
+    return NextResponse.json(
+      { error: "Le champ repo.rootPath est obligatoire." },
+      { status: 400 }
+    );
+  }
+
+  const candidateEntry: WorkspaceConfigLegacy = {
     id,
-    settingsPath,
+    label: label || undefined,
+    description: description || undefined,
+    vault: { settingsPath: vaultSettingsPath },
+    repo: { rootPath: repoRootPath },
   };
-  if (label) {
-    newWorkspace.label = label;
+
+  let normalized: WorkspaceConfig;
+  try {
+    normalized = normalizeWorkspaceEntry(candidateEntry, {
+      sourceLabel: id,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Impossible de normaliser le workspace.",
+      },
+      { status: 400 }
+    );
+  }
+
+  if (normalized.issues?.length) {
+    return NextResponse.json(
+      {
+        error: `Configuration invalide (${normalized.issues.join(", ")})`,
+      },
+      { status: 400 }
+    );
   }
 
   try {
     const workspaces = await readWorkspaces();
-
-    const duplicate = workspaces.some((entry) => {
-      if (!entry || typeof entry !== "object") {
-        return false;
-      }
-      const existingId = (entry as { id?: unknown }).id;
-      return typeof existingId === "string" && existingId === id;
-    });
-
+    const duplicate = workspaces.some(
+      (entry) => extractString(entry.id) === normalized.id
+    );
     if (duplicate) {
       return NextResponse.json(
         { error: "Un workspace avec cet id existe déjà" },
-        { status: 409 },
+        { status: 409 }
       );
     }
 
-    workspaces.push(newWorkspace);
-    await writeWorkspaces(workspaces);
+    const serializedExisting = workspaces.map((entry, index) => {
+      try {
+        return serializeWorkspaceConfig(
+          normalizeWorkspaceEntry(entry, { sourceLabel: `index ${index}` })
+        );
+      } catch (error) {
+        console.warn(
+          `[workspaces] Workspace invalide ignoré lors de la sauvegarde (index ${index})`,
+          error
+        );
+        return null;
+      }
+    });
 
-    return NextResponse.json(newWorkspace, { status: 201 });
+    const filteredExisting = serializedExisting.filter(
+      (entry): entry is WorkspaceConfigLegacy => Boolean(entry)
+    );
+
+    filteredExisting.push(serializeWorkspaceConfig(normalized));
+    await writeWorkspaces(filteredExisting);
+    invalidateWorkspacesCache();
+
+    return NextResponse.json(serializeWorkspaceConfig(normalized), {
+      status: 201,
+    });
   } catch (error) {
     console.error("[workspaces] Échec de la création du workspace", error);
     return NextResponse.json(
       { error: "Erreur interne serveur" },
-      { status: 500 },
+      { status: 500 }
     );
   }
-}
-
-export async function GET() {
-  return NextResponse.json(
-    { error: "Méthode non implémentée." },
-    { status: 501 },
-  );
 }

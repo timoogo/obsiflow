@@ -7,8 +7,20 @@ import {
 import { ProjectFileCombobox } from "@/components/ProjectFileCombobox";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
   ChevronDownIcon,
   ChevronRightIcon,
+  ExternalLinkIcon,
+  Loader2Icon,
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -44,12 +56,21 @@ type ContextFileAnalysisStats = {
   constantsAdded: number;
 };
 
+type ContextFileSymbolEntry = {
+  name: string;
+  documented?: boolean;
+};
+
 type ContextFileAnalysisEntry = {
   status: "idle" | "loading" | "success" | "error";
   message?: string;
   created?: boolean;
   updated?: boolean;
   stats?: ContextFileAnalysisStats;
+  symbols?: {
+    functions: ContextFileSymbolEntry[];
+    constants: ContextFileSymbolEntry[];
+  };
 };
 
 type ContextFileAnalyzeResponse = {
@@ -57,6 +78,10 @@ type ContextFileAnalyzeResponse = {
   created?: boolean;
   updated?: boolean;
   stats?: ContextFileAnalysisStats;
+  symbols?: {
+    functions: ContextFileSymbolEntry[];
+    constants: ContextFileSymbolEntry[];
+  };
   error?: string;
 };
 
@@ -64,6 +89,90 @@ type ContextFileDocEntry = {
   status: "idle" | "copied" | "error";
   message?: string;
 };
+
+type SelectedSymbolEntry = {
+  contextFileId: string;
+  kind: "function" | "constant";
+  name: string;
+  path: string;
+  documented?: boolean;
+};
+
+type CommentBlockLocation =
+  | "comments"
+  | "functions"
+  | "constants"
+  | "none";
+
+type SymbolChecklistItem = {
+  id: string;
+  label: string;
+  checked: boolean;
+};
+
+type ContextFileSymbolsResponse = {
+  ok?: boolean;
+  symbols?: {
+    functions: { name: string }[];
+    constants: { name: string }[];
+  };
+  error?: string;
+};
+
+type ContextFileCommentResponse = {
+  ok?: boolean;
+  exists?: boolean;
+  content?: string;
+  location?: CommentBlockLocation;
+  error?: string;
+};
+
+const CHECKLIST_LINE_PATTERN = /^[-*]\s+\[[ xX]\]\s+/;
+
+function generateChecklistId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function normalizeCommentContent(value: string) {
+  return value.replace(/\r\n/g, "\n");
+}
+
+function isChecklistContent(value: string) {
+  return normalizeCommentContent(value)
+    .split("\n")
+    .some((line) => CHECKLIST_LINE_PATTERN.test(line.trim()));
+}
+
+function parseChecklistContent(value: string): SymbolChecklistItem[] {
+  return normalizeCommentContent(value)
+    .split("\n")
+    .map((line) => {
+      const match = line.trim().match(/^[-*]\s+\[([ xX])\]\s+(.*)$/);
+      if (!match) {
+        return null;
+      }
+      return {
+        id: generateChecklistId(),
+        checked: match[1].toLowerCase() === "x",
+        label: match[2]?.trim() ?? "",
+      };
+    })
+    .filter(Boolean) as SymbolChecklistItem[];
+}
+
+function serializeChecklistItems(items: SymbolChecklistItem[]) {
+  if (!items.length) {
+    return "";
+  }
+  return items
+    .map(
+      (item) => `- [${item.checked ? "x" : " "}] ${item.label ?? ""}`.trimEnd()
+    )
+    .join("\n");
+}
 
 type ChecklistHandlers = {
   onAddRootItem: (moduleId: string) => string | null;
@@ -185,6 +294,23 @@ export function ModulesPanel({
   const [contextFileDocState, setContextFileDocState] = useState<
     Record<string, ContextFileDocEntry>
   >({});
+  const [selectedSymbol, setSelectedSymbol] = useState<SelectedSymbolEntry | null>(null);
+  const [symbolDialogOpen, setSymbolDialogOpen] = useState(false);
+  const [symbolDialogLoading, setSymbolDialogLoading] = useState(false);
+  const [symbolDialogError, setSymbolDialogError] = useState<string | null>(null);
+  const [symbolDialogMode, setSymbolDialogMode] = useState<"text" | "checklist">("text");
+  const [symbolDialogContent, setSymbolDialogContent] = useState("");
+  const [symbolDialogOriginalContent, setSymbolDialogOriginalContent] = useState("");
+  const [symbolDialogChecklistItems, setSymbolDialogChecklistItems] = useState<
+    SymbolChecklistItem[]
+  >([]);
+  const [symbolDialogNewItemLabel, setSymbolDialogNewItemLabel] = useState("");
+  const [symbolDialogDocumented, setSymbolDialogDocumented] = useState(false);
+  const [symbolDialogContentLocation, setSymbolDialogContentLocation] =
+    useState<CommentBlockLocation>("none");
+  const [symbolDialogSaving, setSymbolDialogSaving] = useState(false);
+  const [symbolDialogDeleting, setSymbolDialogDeleting] = useState(false);
+  const [symbolDialogOpening, setSymbolDialogOpening] = useState(false);
   const itemInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRef = useRef<string | null>(null);
   const moduleOrderMap = useMemo(() => {
@@ -194,6 +320,13 @@ export function ModulesPanel({
     });
     return map;
   }, [modules]);
+  const symbolDialogCurrentContent =
+    symbolDialogMode === "checklist"
+      ? serializeChecklistItems(symbolDialogChecklistItems)
+      : normalizeCommentContent(symbolDialogContent);
+  const symbolDialogDirty =
+    symbolDialogCurrentContent !==
+    normalizeCommentContent(symbolDialogOriginalContent);
 
   const registerItemInput = (itemId: string, node: HTMLInputElement | null) => {
     if (node) {
@@ -281,7 +414,9 @@ export function ModulesPanel({
 
   useEffect(() => {
     const validModuleIds = new Set(
-      modules.filter((moduleEntry) => moduleEntry.kind === "fileContext").map((module) => module.id)
+      modules
+        .filter((moduleEntry) => moduleEntry.kind === "fileContext")
+        .map((module) => module.id)
     );
     setNewContextFileDrafts((previous) => {
       let mutated = false;
@@ -343,12 +478,112 @@ export function ModulesPanel({
       return mutated ? next : previous;
     });
   }, [modules]);
+  useEffect(() => {
+    if (!projectId || !cardId) {
+      return;
+    }
+    const pendingIds = new Set<string>();
+    modules.forEach((moduleEntry) => {
+      if (moduleEntry.kind !== "fileContext") {
+        return;
+      }
+      moduleEntry.config.files.forEach((file) => {
+        const normalizedPath = file.path.trim();
+        if (!normalizedPath) {
+          return;
+        }
+        if (contextFileAnalysisState[file.contextFileId]) {
+          return;
+        }
+        pendingIds.add(file.contextFileId);
+      });
+    });
+    if (pendingIds.size === 0) {
+      return;
+    }
+    const abortController = new AbortController();
+    pendingIds.forEach((contextFileId) => {
+      (async () => {
+        try {
+          const params = new URLSearchParams({
+            projectId,
+            cardId,
+            contextFileId,
+          });
+          const response = await fetch(
+            `/api/obsiflow/context-files/symbols?${params.toString()}`,
+            {
+              signal: abortController.signal,
+            }
+          );
+          const payload: ContextFileSymbolsResponse = await response
+            .json()
+            .catch(() => ({}));
+          if (!response.ok || !payload?.ok) {
+            const message =
+              payload?.error ?? "Impossible de charger les symboles.";
+            throw new Error(message);
+          }
+          const normalizedSymbols = {
+            functions: (payload.symbols?.functions ?? []).map((entry) => ({
+              name: entry.name,
+              documented: true,
+            })),
+            constants: (payload.symbols?.constants ?? []).map((entry) => ({
+              name: entry.name,
+              documented: true,
+            })),
+          };
+          setContextFileAnalysisState((previous) => {
+            if (previous[contextFileId]) {
+              return previous;
+            }
+            return {
+              ...previous,
+              [contextFileId]: {
+                status: "success",
+                message: "Prêt",
+                symbols: normalizedSymbols,
+              },
+            };
+          });
+        } catch (error) {
+          if (abortController.signal.aborted) {
+            return;
+          }
+          const message =
+            error instanceof Error
+              ? error.message
+              : "Impossible de charger les symboles.";
+          setContextFileAnalysisState((previous) => {
+            if (previous[contextFileId]) {
+              return previous;
+            }
+            return {
+              ...previous,
+              [contextFileId]: {
+                status: "error",
+                message,
+              },
+            };
+          });
+        }
+      })();
+    });
+    return () => abortController.abort();
+  }, [cardId, contextFileAnalysisState, modules, projectId]);
   const analyzeContextFile = useCallback(
     async (contextFileId: string, currentPath: string) => {
-      setContextFileAnalysisState((previous) => ({
-        ...previous,
-        [contextFileId]: { status: "loading" },
-      }));
+      setContextFileAnalysisState((previous) => {
+        const existing = previous[contextFileId];
+        return {
+          ...previous,
+          [contextFileId]: {
+            status: "loading",
+            symbols: existing?.symbols ?? { functions: [], constants: [] },
+          },
+        };
+      });
       const normalizedPath = currentPath.trim();
       if (!normalizedPath) {
         setContextFileAnalysisState((previous) => ({
@@ -387,17 +622,15 @@ export function ModulesPanel({
           messageParts.push("Fichier créé");
         }
         if (stats) {
+          
           if ((stats.functionsAdded ?? 0) > 0) {
             const count = stats.functionsAdded;
-            messageParts.push(
-              `+${count} fonction${count > 1 ? "s" : ""}`
-            );
+            messageParts.push(`+${count} fonction${count > 1 ? "s" : ""}`);
           }
           if ((stats.constantsAdded ?? 0) > 0) {
             const count = stats.constantsAdded;
-            messageParts.push(
-              `+${count} constante${count > 1 ? "s" : ""}`
-            );
+            
+            messageParts.push(`+${count} constante${count > 1 ? "s" : ""}`);
           }
         }
         if (
@@ -407,7 +640,8 @@ export function ModulesPanel({
         ) {
           messageParts.push(payload.updated ? "Mise à jour" : "Déjà à jour");
         }
-        const message = messageParts.filter(Boolean).join(" · ") || "Déjà à jour";
+        const message =
+          messageParts.filter(Boolean).join(" · ") || "Déjà à jour";
         setContextFileAnalysisState((previous) => ({
           ...previous,
           [contextFileId]: {
@@ -416,6 +650,7 @@ export function ModulesPanel({
             updated: Boolean(payload.updated),
             message,
             stats,
+            symbols: payload.symbols ?? { functions: [], constants: [] },
           },
         }));
       } catch (error) {
@@ -434,6 +669,31 @@ export function ModulesPanel({
     },
     [cardId, projectId]
   );
+  const markSymbolDocumentation = useCallback(
+    (contextFileId: string, symbolName: string, documented: boolean) => {
+      setContextFileAnalysisState((previous) => {
+        const current = previous[contextFileId];
+        if (!current || !current.symbols) {
+          return previous;
+        }
+        const updateEntries = (entries: ContextFileSymbolEntry[]) =>
+          entries.map((entry) =>
+            entry.name === symbolName ? { ...entry, documented } : entry
+          );
+        return {
+          ...previous,
+          [contextFileId]: {
+            ...current,
+            symbols: {
+              functions: updateEntries(current.symbols.functions ?? []),
+              constants: updateEntries(current.symbols.constants ?? []),
+            },
+          },
+        };
+      });
+    },
+    []
+  );
 
   const requestItemFocus = (itemId: string | null) => {
     if (!itemId) return;
@@ -447,44 +707,358 @@ export function ModulesPanel({
     }));
   };
 
-  const handleOpenDocReference = useCallback(
-    async (contextFileId: string) => {
-      const reference = `![[${contextFileId}.md]]`;
+  const handleOpenDocReference = useCallback(async (contextFileId: string) => {
+    const reference = `![[${contextFileId}.md]]`;
+    setContextFileDocState((previous) => ({
+      ...previous,
+      [contextFileId]: { status: "copied", message: "Référence copiée" },
+    }));
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(reference);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = reference;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
       setContextFileDocState((previous) => ({
         ...previous,
         [contextFileId]: { status: "copied", message: "Référence copiée" },
       }));
-      try {
-        if (navigator?.clipboard?.writeText) {
-          await navigator.clipboard.writeText(reference);
-        } else {
-          const textarea = document.createElement("textarea");
-          textarea.value = reference;
-          textarea.style.position = "fixed";
-          textarea.style.opacity = "0";
-          document.body.appendChild(textarea);
-          textarea.select();
-          document.execCommand("copy");
-          document.body.removeChild(textarea);
-        }
-        setContextFileDocState((previous) => ({
-          ...previous,
-          [contextFileId]: { status: "copied", message: "Référence copiée" },
-        }));
-      } catch (error) {
-        console.error("Unable to copy reference", error);
-        setContextFileDocState((previous) => ({
-          ...previous,
-          [contextFileId]: {
-            status: "error",
-            message: "Impossible de copier la référence.",
-          },
-        }));
+    } catch (error) {
+      console.error("Unable to copy reference", error);
+      setContextFileDocState((previous) => ({
+        ...previous,
+        [contextFileId]: {
+          status: "error",
+          message: "Impossible de copier la référence.",
+        },
+      }));
+    }
+  }, []);
+  const deleteContextFileComment = useCallback(
+    async (contextFileId: string, symbolName: string) => {
+      const trimmedSymbol = symbolName.trim();
+      if (!projectId || !cardId || !contextFileId || !trimmedSymbol) {
+        return false;
       }
+      try {
+        const response = await fetch(
+          "/api/obsiflow/context-files/comment/delete",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              projectId,
+              cardId,
+              contextFileId,
+              symbolName: trimmedSymbol,
+            }),
+          }
+        );
+        const payload: { ok?: boolean; removed?: boolean; error?: string } =
+          await response.json().catch(() => ({}));
+        if (!response.ok || !payload?.ok) {
+          const message =
+            payload?.error ?? "Impossible de supprimer le commentaire.";
+          throw new Error(message);
+        }
+        if (!payload.removed) {
+          return false;
+        }
+        markSymbolDocumentation(contextFileId, trimmedSymbol, false);
+        return true;
+      } catch (error) {
+        console.error(
+          "[ContextFiles] unable to delete comment for symbol",
+          error
+        );
+        return false;
+      }
+    },
+    [cardId, markSymbolDocumentation, projectId]
+  );
+  const handleSymbolSelect = useCallback(
+    (selection: SelectedSymbolEntry) => {
+      if (!projectId || !cardId) {
+        return;
+      }
+      setSelectedSymbol(selection);
+      setSymbolDialogOpen(true);
+      setSymbolDialogLoading(true);
+      setSymbolDialogError(null);
+      setSymbolDialogMode("text");
+      setSymbolDialogContent("");
+      setSymbolDialogOriginalContent("");
+      setSymbolDialogChecklistItems([]);
+      setSymbolDialogNewItemLabel("");
+      setSymbolDialogDocumented(Boolean(selection.documented));
+      setSymbolDialogContentLocation("none");
+      (async () => {
+        try {
+          const params = new URLSearchParams({
+            projectId,
+            cardId,
+            contextFileId: selection.contextFileId,
+            symbolName: selection.name,
+          });
+          const response = await fetch(
+            `/api/obsiflow/context-files/comment?${params.toString()}`
+          );
+          const payload: ContextFileCommentResponse = await response
+            .json()
+            .catch(() => ({}));
+          if (!response.ok || !payload?.ok) {
+            const message =
+              payload?.error ??
+              "Impossible de charger le contenu du commentaire.";
+            throw new Error(message);
+          }
+          const normalized = normalizeCommentContent(payload.content ?? "");
+          setSymbolDialogOriginalContent(normalized);
+          if (isChecklistContent(normalized)) {
+            const parsed = parseChecklistContent(normalized);
+            setSymbolDialogChecklistItems(parsed);
+            setSymbolDialogMode("checklist");
+          } else {
+            setSymbolDialogContent(normalized);
+            setSymbolDialogMode("text");
+          }
+          setSymbolDialogDocumented(Boolean(payload.exists));
+          setSymbolDialogContentLocation(payload.location ?? "none");
+          if (payload.exists) {
+            markSymbolDocumentation(selection.contextFileId, selection.name, true);
+          }
+          setSelectedSymbol((previous) => {
+            if (
+              !previous ||
+              previous.contextFileId !== selection.contextFileId ||
+              previous.name !== selection.name
+            ) {
+              return previous;
+            }
+            return {
+              ...previous,
+              documented: Boolean(payload.exists),
+            };
+          });
+        } catch (error) {
+          const message =
+            error instanceof Error
+              ? error.message
+              : "Impossible de charger le commentaire.";
+          setSymbolDialogError(message);
+        } finally {
+          setSymbolDialogLoading(false);
+        }
+      })();
+    },
+    [cardId, markSymbolDocumentation, projectId]
+  );
+  const closeSymbolDialog = useCallback(() => {
+    setSymbolDialogOpen(false);
+    setSelectedSymbol(null);
+    setSymbolDialogLoading(false);
+    setSymbolDialogError(null);
+    setSymbolDialogContent("");
+    setSymbolDialogOriginalContent("");
+    setSymbolDialogChecklistItems([]);
+    setSymbolDialogNewItemLabel("");
+    setSymbolDialogDocumented(false);
+    setSymbolDialogMode("text");
+    setSymbolDialogSaving(false);
+    setSymbolDialogDeleting(false);
+    setSymbolDialogOpening(false);
+    setSymbolDialogContentLocation("none");
+  }, []);
+  const handleSymbolDialogOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        closeSymbolDialog();
+        return;
+      }
+      setSymbolDialogOpen(true);
+    },
+    [closeSymbolDialog]
+  );
+  const handleSymbolDialogDelete = useCallback(async () => {
+    if (!selectedSymbol) {
+      return;
+    }
+    setSymbolDialogDeleting(true);
+    setSymbolDialogError(null);
+    const success = await deleteContextFileComment(
+      selectedSymbol.contextFileId,
+      selectedSymbol.name
+    );
+    setSymbolDialogDeleting(false);
+    if (success) {
+      setSymbolDialogDocumented(false);
+      setSymbolDialogOriginalContent("");
+      setSymbolDialogContent("");
+      setSymbolDialogChecklistItems([]);
+      setSymbolDialogNewItemLabel("");
+      setSymbolDialogMode("text");
+      setSymbolDialogContentLocation("none");
+      setSelectedSymbol((previous) => {
+        if (
+          !previous ||
+          !selectedSymbol ||
+          previous.contextFileId !== selectedSymbol.contextFileId ||
+          previous.name !== selectedSymbol.name
+        ) {
+          return previous;
+        }
+        return { ...previous, documented: false };
+      });
+    }
+  }, [deleteContextFileComment, selectedSymbol]);
+  const handleSymbolDialogSave = useCallback(async () => {
+    if (!selectedSymbol || !projectId || !cardId) {
+      return;
+    }
+    const contentToPersist = symbolDialogCurrentContent;
+    setSymbolDialogSaving(true);
+    setSymbolDialogError(null);
+    try {
+      const response = await fetch(
+        "/api/obsiflow/context-files/comment/upsert",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            projectId,
+            cardId,
+            contextFileId: selectedSymbol.contextFileId,
+            symbolName: selectedSymbol.name,
+            content: contentToPersist,
+          }),
+        }
+      );
+      const payload: { ok?: boolean; error?: string } = await response
+        .json()
+        .catch(() => ({}));
+      if (!response.ok || !payload?.ok) {
+        const message =
+          payload?.error ?? "Impossible d'enregistrer le commentaire.";
+        throw new Error(message);
+      }
+      setSymbolDialogOriginalContent(contentToPersist);
+      setSymbolDialogDocumented(true);
+      setSymbolDialogContentLocation("comments");
+      setSelectedSymbol((previous) => {
+        if (
+          !previous ||
+          !selectedSymbol ||
+          previous.contextFileId !== selectedSymbol.contextFileId ||
+          previous.name !== selectedSymbol.name
+        ) {
+          return previous;
+        }
+        return { ...previous, documented: true };
+      });
+      markSymbolDocumentation(
+        selectedSymbol.contextFileId,
+        selectedSymbol.name,
+        true
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Impossible d'enregistrer le commentaire.";
+      setSymbolDialogError(message);
+    } finally {
+      setSymbolDialogSaving(false);
+    }
+  }, [
+    cardId,
+    markSymbolDocumentation,
+    projectId,
+    selectedSymbol,
+    symbolDialogCurrentContent,
+  ]);
+  const handleSymbolDialogOpenInObsidian = useCallback(async () => {
+    if (!selectedSymbol || !projectId || !cardId) {
+      return;
+    }
+    setSymbolDialogOpening(true);
+    setSymbolDialogError(null);
+    try {
+      const response = await fetch(
+        "/api/obsiflow/context-files/open-in-obsidian",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            projectId,
+            cardId,
+            contextFileId: selectedSymbol.contextFileId,
+          }),
+        }
+      );
+      const payload: { ok?: boolean; error?: string } = await response
+        .json()
+        .catch(() => ({}));
+      if (!response.ok || !payload?.ok) {
+        const message =
+          payload?.error ?? "Impossible d'ouvrir le ContextFile.";
+        throw new Error(message);
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Impossible d'ouvrir le ContextFile.";
+      setSymbolDialogError(message);
+    } finally {
+      setSymbolDialogOpening(false);
+    }
+  }, [cardId, projectId, selectedSymbol]);
+  const handleSymbolChecklistToggle = useCallback((itemId: string) => {
+    setSymbolDialogChecklistItems((items) =>
+      items.map((item) =>
+        item.id === itemId ? { ...item, checked: !item.checked } : item
+      )
+    );
+  }, []);
+  const handleSymbolChecklistLabelChange = useCallback(
+    (itemId: string, label: string) => {
+      setSymbolDialogChecklistItems((items) =>
+        items.map((item) =>
+          item.id === itemId ? { ...item, label } : item
+        )
+      );
     },
     []
   );
-
+  const handleSymbolChecklistRemove = useCallback((itemId: string) => {
+    setSymbolDialogChecklistItems((items) =>
+      items.filter((item) => item.id !== itemId)
+    );
+  }, []);
+  const handleSymbolChecklistAdd = useCallback(() => {
+    const label = symbolDialogNewItemLabel.trim();
+    if (!label) {
+      return;
+    }
+    setSymbolDialogChecklistItems((items) => [
+      ...items,
+      { id: generateChecklistId(), label, checked: false },
+    ]);
+    setSymbolDialogNewItemLabel("");
+  }, [symbolDialogNewItemLabel]);
   const getVisibleChecklistIds = (checklistModule: ChecklistModule) => {
     const ids: string[] = [];
     const visit = (items: ChecklistItem[]) => {
@@ -762,6 +1336,7 @@ export function ModulesPanel({
       <ModuleCard
         key={moduleEntry.id}
         moduleEntry={moduleEntry}
+        projectId={projectId}
         depth={depth}
         order={moduleOrderMap.get(moduleEntry.id) ?? 0}
         scopeId={commandScopeId}
@@ -795,6 +1370,7 @@ export function ModulesPanel({
         onAnalyzeContextFile={analyzeContextFile}
         contextFileDocState={contextFileDocState}
         onOpenDocReference={handleOpenDocReference}
+        onSymbolSelect={handleSymbolSelect}
         isStructureMode={structureState.isStructureMode}
         structureSelectionId={structureSelectionId}
         onRequestEmptyCleanup={onRequestEmptyCleanup}
@@ -804,31 +1380,250 @@ export function ModulesPanel({
     ));
   };
 
+  const canDeleteSymbol = Boolean(selectedSymbol && symbolDialogDocumented);
+  const canAddChecklistItem = Boolean(symbolDialogNewItemLabel.trim());
+  const canSaveSymbol =
+    Boolean(selectedSymbol) &&
+    !symbolDialogLoading &&
+    symbolDialogDirty &&
+    !symbolDialogSaving;
+  const symbolDialogStatusText = symbolDialogDocumented
+    ? "Commentaire trouvé"
+    : "Sans commentaire";
+  const symbolDialogLocationText =
+    symbolDialogDocumented && symbolDialogContentLocation !== "none"
+      ? symbolDialogContentLocation === "comments"
+        ? "Section Comments"
+        : symbolDialogContentLocation === "functions"
+          ? "Legacy (functions)"
+          : "Legacy (constants)"
+      : "";
+
   return (
-    <section className="flex-1 space-y-4" data-command-scope={commandScopeId}>
-      <div>
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Modules
-        </h3>
-        <div
-          className="mt-2 space-y-3 outline-none"
-          role="listbox"
-          aria-activedescendant={
-            selectedModuleId ? `card-module-${selectedModuleId}` : undefined
-          }
-          data-mode={isInsideMode ? "inside-module" : "modules-list"}
-        >
-          {modules.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Aucun module pour l’instant. Utilise les actions à droite pour en
-              ajouter.
-            </p>
-          ) : (
-            renderModuleTree(modules)
-          )}
+    <>
+      <section className="flex-1 space-y-4" data-command-scope={commandScopeId}>
+        <div>
+          <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+            Modules
+          </h3>
+          <div
+            className="mt-2 space-y-3 outline-none"
+            role="listbox"
+            aria-activedescendant={
+              selectedModuleId ? `card-module-${selectedModuleId}` : undefined
+            }
+            data-mode={isInsideMode ? "inside-module" : "modules-list"}
+          >
+            {modules.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Aucun module pour l’instant. Utilise les actions à droite pour
+                en ajouter.
+              </p>
+            ) : (
+              renderModuleTree(modules)
+            )}
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <Dialog
+        open={symbolDialogOpen && Boolean(selectedSymbol)}
+        onOpenChange={handleSymbolDialogOpenChange}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="font-mono text-base">
+              {selectedSymbol?.name ?? "Symbole"}
+            </DialogTitle>
+            <DialogDescription>
+              {selectedSymbol
+                ? "Consulte ou gère les informations de ce symbole."
+                : "Sélectionne un symbole pour afficher les détails."}
+            </DialogDescription>
+          </DialogHeader>
+          {selectedSymbol ? (
+            <div className="space-y-4 text-sm">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Type</span>
+                  <span className="font-medium">
+                    {selectedSymbol.kind === "function"
+                      ? "Fonction"
+                      : "Constante"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">ContextFile</span>
+                  <span className="font-mono text-xs">
+                    {selectedSymbol.contextFileId}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Statut</span>
+                <div className="flex flex-col items-end text-right">
+                  <span className="font-medium">{symbolDialogStatusText}</span>
+                  {symbolDialogLocationText && (
+                    <span className="text-xs text-muted-foreground">
+                      {symbolDialogLocationText}
+                    </span>
+                  )}
+                </div>
+              </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Chemin</p>
+                  <p className="font-mono text-xs break-words">
+                    {selectedSymbol.path || "Chemin non défini"}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSymbolDialogOpenInObsidian}
+                    disabled={symbolDialogOpening || symbolDialogLoading}
+                  >
+                    {symbolDialogOpening ? (
+                      <Loader2Icon className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ExternalLinkIcon className="h-4 w-4" />
+                    )}
+                    Ouvrir dans Obsidian
+                  </Button>
+                </div>
+              </div>
+              {symbolDialogError && (
+                <p className="text-sm text-destructive">{symbolDialogError}</p>
+              )}
+              {symbolDialogLoading ? (
+                <p className="text-sm text-muted-foreground">
+                  Chargement du contenu…
+                </p>
+              ) : symbolDialogMode === "checklist" ? (
+                <div className="space-y-3">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Checklist
+                  </p>
+                  <div className="space-y-2">
+                    {symbolDialogChecklistItems.length === 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        Aucune tâche. Ajoute une entrée pour commencer.
+                      </p>
+                    )}
+                    {symbolDialogChecklistItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-2 rounded border px-2 py-1"
+                      >
+                        <Checkbox
+                          checked={item.checked}
+                          onCheckedChange={() =>
+                            handleSymbolChecklistToggle(item.id)
+                          }
+                        />
+                        <input
+                          type="text"
+                          className="flex-1 rounded border px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                          value={item.label}
+                          onChange={(event) =>
+                            handleSymbolChecklistLabelChange(
+                              item.id,
+                              event.target.value
+                            )
+                          }
+                          placeholder="Libellé..."
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleSymbolChecklistRemove(item.id)}
+                        >
+                          <Trash2Icon className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={symbolDialogNewItemLabel}
+                      onChange={(event) =>
+                        setSymbolDialogNewItemLabel(event.target.value)
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          handleSymbolChecklistAdd();
+                        }
+                      }}
+                      placeholder="Nouvelle tâche…"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleSymbolChecklistAdd}
+                      disabled={!canAddChecklistItem}
+                    >
+                      Ajouter
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Commentaire
+                  </label>
+                  <textarea
+                    className="h-48 w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    value={symbolDialogContent}
+                    onChange={(event) =>
+                      setSymbolDialogContent(event.target.value)
+                    }
+                    placeholder="Ajoute un commentaire..."
+                  />
+                </div>
+              )}
+              {!symbolDialogLoading && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    onClick={handleSymbolDialogSave}
+                    disabled={!canSaveSymbol}
+                  >
+                    {symbolDialogSaving && (
+                      <Loader2Icon className="mr-2 h-4 w-4 animate-spin" />
+                    )}
+                    Enregistrer
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Sélectionne un symbole pour afficher son contenu.
+            </p>
+          )}
+          <DialogFooter className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={
+                !selectedSymbol ||
+                !canDeleteSymbol ||
+                symbolDialogDeleting ||
+                symbolDialogLoading
+              }
+              onClick={handleSymbolDialogDelete}
+            >
+              {symbolDialogDeleting && (
+                <Loader2Icon className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              Supprimer
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -870,6 +1665,7 @@ type ModuleCardProps = {
   depth: number;
   order: number;
   scopeId: string;
+  projectId: string;
   isStructureMode: boolean;
   structureSelectionId: string | null;
   onRequestEmptyCleanup: (moduleId: string | null) => void;
@@ -920,6 +1716,7 @@ type ModuleCardProps = {
   onAnalyzeContextFile: (contextFileId: string, currentPath: string) => void;
   contextFileDocState: Record<string, ContextFileDocEntry>;
   onOpenDocReference: (contextFileId: string) => void;
+  onSymbolSelect?: (selection: SelectedSymbolEntry) => void;
 };
 
 function useChecklistInsideHandlers({
@@ -1032,6 +1829,7 @@ function useChecklistInsideHandlers({
 
 function ModuleCard({
   moduleEntry,
+  projectId,
   depth,
   order,
   scopeId,
@@ -1070,6 +1868,7 @@ function ModuleCard({
   onAnalyzeContextFile,
   contextFileDocState,
   onOpenDocReference,
+  onSymbolSelect,
 }: ModuleCardProps) {
   const insideHandlers = useChecklistInsideHandlers({
     moduleEntry,
@@ -1082,11 +1881,19 @@ function ModuleCard({
   });
 
   const getContextFileDraft = () =>
-    newContextFileDrafts[moduleEntry.id] ?? { path: "", label: "", error: undefined };
+    newContextFileDrafts[moduleEntry.id] ?? {
+      path: "",
+      label: "",
+      error: undefined,
+    };
 
   const updateContextFileDraft = (update: Partial<ContextFileDraft>) => {
     setNewContextFileDrafts((previous) => {
-      const current = previous[moduleEntry.id] ?? { path: "", label: "", error: undefined };
+      const current = previous[moduleEntry.id] ?? {
+        path: "",
+        label: "",
+        error: undefined,
+      };
       return {
         ...previous,
         [moduleEntry.id]: {
@@ -1168,10 +1975,16 @@ function ModuleCard({
                       draftPaths,
                       file.id
                     );
-                    const draftValue = hasDraftPath ? draftPaths[file.id]! : file.path;
+                    const draftValue = hasDraftPath
+                      ? draftPaths[file.id]!
+                      : file.path;
                     const normalizedDraftPath = draftValue.trim();
                     const normalizedCurrentPath = file.path.trim();
+                    const normalizedDisplayedPath = hasDraftPath
+                      ? normalizedDraftPath
+                      : normalizedCurrentPath;
                     const pathChanged =
+                      hasDraftPath &&
                       normalizedDraftPath.length > 0 &&
                       normalizedDraftPath !== normalizedCurrentPath;
                     const duplicatePath =
@@ -1179,7 +1992,8 @@ function ModuleCard({
                       moduleEntry.config.files.some(
                         (other) =>
                           other.id !== file.id &&
-                          other.path.trim().toLowerCase() === normalizedDraftPath.toLowerCase()
+                          other.path.trim().toLowerCase() ===
+                            normalizedDraftPath.toLowerCase()
                       );
                     const isApplyDisabled =
                       disabled ||
@@ -1208,24 +2022,29 @@ function ModuleCard({
                               type="button"
                               className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-50"
                               onClick={() =>
-                                onAnalyzeContextFile(file.contextFileId, file.path)
+                                onAnalyzeContextFile(
+                                  file.contextFileId,
+                                  normalizedDisplayedPath
+                                )
                               }
                               disabled={
                                 disabled ||
                                 !normalizedCurrentPath ||
-                                contextFileAnalysisState[file.contextFileId]?.status ===
-                                  "loading"
+                                contextFileAnalysisState[file.contextFileId]
+                                  ?.status === "loading"
                               }
                             >
-                              {contextFileAnalysisState[file.contextFileId]?.status ===
-                              "loading"
+                              {contextFileAnalysisState[file.contextFileId]
+                                ?.status === "loading"
                                 ? "Analyse..."
                                 : "Analyser"}
                             </button>
                             <button
                               type="button"
                               className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted/60 disabled:opacity-50"
-                              onClick={() => onOpenDocReference(file.contextFileId)}
+                              onClick={() =>
+                                onOpenDocReference(file.contextFileId)
+                              }
                               disabled={disabled}
                               title="Copier la référence ![[...]]"
                             >
@@ -1250,16 +2069,96 @@ function ModuleCard({
                         {(() => {
                           const analysisState =
                             contextFileAnalysisState[file.contextFileId];
-                          const docState = contextFileDocState[file.contextFileId];
+                          const docState =
+                            contextFileDocState[file.contextFileId];
                           const messages: JSX.Element[] = [];
                           if (!analysisState) {
-                            // continue check doc state
+                            // rien à afficher
                           } else if (analysisState.status === "success") {
                             messages.push(
                               <p key="analysis-success" className="text-xs text-emerald-600">
                                 {analysisState.message ?? "Prêt"}
                               </p>
                             );
+                          
+                            const functions = analysisState.symbols?.functions ?? [];
+                            const constants = analysisState.symbols?.constants ?? [];
+                          
+                            if (functions.length > 0 || constants.length > 0) {
+                              messages.push(
+                                <div key="analysis-symbols" className="mt-2 space-y-2">
+                                  {functions.length > 0 && (
+                                    <div className="space-y-1">
+                                      <p className="text-xs font-medium text-muted-foreground">
+                                        Fonctions
+                                      </p>
+                                      <div className="space-y-1">
+                                        {functions.map((fn) => {
+                                          const documented = Boolean(fn.documented);
+                                          return (
+                                            <button
+                                              key={`fn-${fn.name}`}
+                                              type="button"
+                                              className="flex w-full items-center justify-between rounded border border-transparent px-2 py-1 text-left text-xs font-mono hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+                                              disabled={disabled}
+                                              onClick={() =>
+                                                onSymbolSelect?.({
+                                                  contextFileId: file.contextFileId,
+                                                  kind: "function",
+                                                  name: fn.name,
+                                                  path: file.path,
+                                                  documented,
+                                                })
+                                              }
+                                            >
+                                              <span className="truncate">{fn.name}</span>
+                                              <span className="text-[10px] uppercase text-muted-foreground">
+                                                {documented ? "Doc" : "Vide"}
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {constants.length > 0 && (
+                                    <div className="space-y-1">
+                                      <p className="text-xs font-medium text-muted-foreground">
+                                        Constantes
+                                      </p>
+                                      <div className="space-y-1">
+                                        {constants.map((c) => {
+                                          const documented = Boolean(c.documented);
+                                          return (
+                                            <button
+                                              key={`const-${c.name}`}
+                                              type="button"
+                                              className="flex w-full items-center justify-between rounded border border-transparent px-2 py-1 text-left text-xs font-mono hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+                                              disabled={disabled}
+                                              onClick={() =>
+                                                onSymbolSelect?.({
+                                                  contextFileId: file.contextFileId,
+                                                  kind: "constant",
+                                                  name: c.name,
+                                                  path: file.path,
+                                                  documented,
+                                                })
+                                              }
+                                            >
+                                              <span className="truncate">{c.name}</span>
+                                              <span className="text-[10px] uppercase text-muted-foreground">
+                                                {documented ? "Doc" : "Vide"}
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }
                           } else if (analysisState.status === "error") {
                             messages.push(
                               <p key="analysis-error" className="text-xs text-destructive">
@@ -1268,6 +2167,7 @@ function ModuleCard({
                               </p>
                             );
                           }
+                          
                           if (docState && docState.status !== "idle") {
                             messages.push(
                               <p
@@ -1298,8 +2198,9 @@ function ModuleCard({
                             <div className="flex items-center gap-2">
                               <div className="min-w-0 flex-1">
                                 <ProjectFileCombobox
+                                  projectId={projectId}
                                   value={draftValue ? draftValue : null}
-                                  triggerId={pathInputId}
+                                  id={pathInputId}
                                   onChange={(nextPath) => {
                                     const normalizedNext = nextPath.trim();
                                     const normalizedExisting = file.path.trim();
@@ -1313,7 +2214,9 @@ function ModuleCard({
                                       ) {
                                         return previous;
                                       }
-                                      if (normalizedNext === normalizedExisting) {
+                                      if (
+                                        normalizedNext === normalizedExisting
+                                      ) {
                                         const next = { ...previous };
                                         delete next[file.id];
                                         return next;
@@ -1398,20 +2301,25 @@ function ModuleCard({
                 const normalizedDraftLabel = draft.label.trim();
                 const duplicatePath = moduleEntry.config.files.some(
                   (file) =>
-                    file.path.trim().toLowerCase() === normalizedDraftPath.toLowerCase(),
+                    file.path.trim().toLowerCase() ===
+                    normalizedDraftPath.toLowerCase()
                 );
                 const error =
                   draft.error ??
-                  (duplicatePath ? "Ce fichier est déjà référencé." : undefined);
+                  (duplicatePath
+                    ? "Ce fichier est déjà référencé."
+                    : undefined);
                 const isAddDisabled =
-                  disabled || !normalizedDraftPath || !normalizedDraftLabel || duplicatePath;
+                  disabled ||
+                  !normalizedDraftPath ||
+                  !normalizedDraftLabel ||
+                  duplicatePath;
                 const handleAdd = () => {
                   if (isAddDisabled) {
                     updateContextFileDraft({
-                      error:
-                        duplicatePath
-                          ? "Ce fichier est déjà référencé."
-                          : "Complète le fichier et le label.",
+                      error: duplicatePath
+                        ? "Ce fichier est déjà référencé."
+                        : "Complète le fichier et le label.",
                     });
                     return;
                   }
@@ -1424,13 +2332,16 @@ function ModuleCard({
 
                 return (
                   <div className="rounded border px-3 py-3">
-                    <p className="text-sm font-semibold">Ajouter un ContextFile</p>
+                    <p className="text-sm font-semibold">
+                      Ajouter un ContextFile
+                    </p>
                     <div className="mt-3 space-y-3">
                       <div className="space-y-1">
                         <label className="text-xs font-medium text-muted-foreground">
                           Fichier
                         </label>
                         <ProjectFileCombobox
+                          projectId={projectId}
                           value={draft.path || null}
                           onChange={(nextPath) =>
                             updateContextFileDraft({

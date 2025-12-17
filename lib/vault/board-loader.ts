@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import matter from "gray-matter";
 import { BoardDTO, BoardColumnId, CardId, InvalidCard } from "./types";
-import workspaces from "@/workspaces.json";
+import { getVaultRootPath } from "@/lib/workspaces/registry";
 
 interface GlobalSettings {
   projectId: string;
@@ -130,10 +130,7 @@ _corrected: false
 }
 
 export async function getBoardFromFs(projectId: string): Promise<BoardDTO> {
-  const exampleWorkspace = workspaces.find((ws) => ws.name === "Example");
-  if (!exampleWorkspace) throw new Error("Workspace 'Example' not found");
-
-  const projectPath = path.join(process.cwd(), exampleWorkspace.path, projectId);
+  const projectPath = getVaultRootPath(projectId);
   const globalSettingsPath = path.join(projectPath, "_global_settings.md");
   const invalidDirPath = path.join(projectPath, "_invalid");
 
