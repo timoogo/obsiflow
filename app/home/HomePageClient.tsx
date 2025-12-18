@@ -2,7 +2,6 @@
 
 import React from "react";
 import { CommandBubble } from "@/components/CommandBubble";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label, Separator } from "@radix-ui/react-context-menu";
 import { ScrollArea } from "@radix-ui/react-scroll-area";
 import { Copy } from "lucide-react";
@@ -64,10 +64,9 @@ function resolveWorkspaceDescription(workspace: Workspace): string {
 }
 
 function resolveWorkspaceHref(workspace: Workspace): string {
-  const value = workspace.projectId || workspace.id;
-  if (!value) return "/board";
-  const param = encodeURIComponent(String(value));
-  return `/board?${BOARD_LINK_PARAM}=${param}`;
+  if (!workspace.id) return "/board";
+  const value = workspace.id;
+return `/board?projectId=${encodeURIComponent(value)}`;
 }
 
 function deriveDirectoryFromFilePath(filePath?: string): string | null {
@@ -80,7 +79,7 @@ function deriveDirectoryFromFilePath(filePath?: string): string | null {
   return normalized.slice(0, lastSlash);
 }
 
-function buildPathSuggestions(workspaces: Workspace[]): {
+function buildPathSuggestions(workspaces: Workspace[] = []): {
   repoSuggestions: PathSuggestion[];
   vaultSuggestions: PathSuggestion[];
 } {
@@ -144,7 +143,7 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
   const setHomeScope = useCommandCenterStore((state) => state.setHomeScope);
   const [isBoardPickerOpen, setIsBoardPickerOpen] = React.useState(false);
   const [isWorkspaceDialogOpen, setIsWorkspaceDialogOpen] = React.useState(false);
-  const boards = React.useMemo(() => workspaces ?? [], [workspaces]);
+  const boards = React.useMemo(() => (Array.isArray(workspaces) ? workspaces : []), [workspaces]);
   const hasBoards = boards.length > 0;
 
   React.useEffect(() => {
@@ -171,7 +170,7 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
         <Header />
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-          <section className="space-y-4">
+          <section className="space-y-4" id="workspaces-list">
             <div className="flex items-center justify-between gap-2">
               <h2 className="p-4 text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Boards existants
@@ -303,8 +302,28 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
                 </CardDescription>
               </CardHeader>
               <Separator className="bg-slate-200 dark:bg-slate-800" />
-              <CardContent className="pt-4">
-                <NewWorkspaceForm workspaces={workspaces} />
+              <CardContent className="pt-4 space-y-4">
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Utilise l’assistant pour déclarer un workspace via un parcours guidé. Chaque étape vérifie les champs requis avant de passer à la suivante.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <Button
+                    onClick={() => setIsWorkspaceDialogOpen(true)}
+                    className="bg-gradient-to-r from-emerald-500 to-teal-500 px-4 text-sm font-semibold text-white shadow-lg hover:from-emerald-500 hover:to-emerald-400 dark:from-emerald-400 dark:to-teal-400"
+                  >
+                    Lancer l’assistant
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setIsBoardPickerOpen(true)}
+                    className="text-sm"
+                  >
+                    Voir les boards existants
+                  </Button>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  L’assistant écrit toujours dans <code className="text-[11px]">workspaces.json</code> et réutilise les suggestions de chemins déjà déclarées.
+                </p>
               </CardContent>
             </Card>
           </section>
@@ -313,7 +332,7 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
       </main>
       <CommandBubble />
       <BoardPickerDialog open={isBoardPickerOpen} onOpenChange={setIsBoardPickerOpen} boards={boards} />
-      <NewWorkspaceDialog
+      <NewWorkspaceWizardDialog
         open={isWorkspaceDialogOpen}
         onOpenChange={setIsWorkspaceDialogOpen}
         workspaces={boards}
@@ -339,307 +358,6 @@ function Header() {
         </div>
       </div>
     </div>
-  );
-}
-
-type NewWorkspaceFormProps = {
-  workspaces: Workspace[];
-};
-
-function NewWorkspaceForm({ workspaces }: NewWorkspaceFormProps) {
-  const [id, setId] = React.useState("therese-v3");
-  const [label, setLabel] = React.useState("Mon projet exemple");
-  const [settingsPath, setSettingsPath] = React.useState("");
-  const [vaultRootPath, setVaultRootPath] = React.useState(
-    "/home/timogo/Documents/obsiflow-vaults/therese-gaultier.com-v3"
-  );
-  const [repoRootPath, setRepoRootPath] = React.useState(
-    "/home/timogo/Documents/projects/therese-gaultier.com-v3"
-  );
-  const [snippet, setSnippet] = React.useState("");
-  const [error, setError] = React.useState("");
-  const [success, setSuccess] = React.useState<string | null>(null);
-  const [copied, setCopied] = React.useState(false);
-  const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const { repoSuggestions, vaultSuggestions } = React.useMemo(
-    () => buildPathSuggestions(workspaces),
-    [workspaces]
-  );
-  const vaultPathId = React.useId();
-  const repoPathId = React.useId();
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(snippet);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    setSuccess(null);
-    setSnippet("");
-    setIsSubmitting(true);
-
-    const trimmedId = id.trim();
-    const trimmedSettingsPath = settingsPath.trim();
-    const trimmedVaultRootPath = vaultRootPath.trim();
-    const trimmedRepoRootPath = repoRootPath.trim();
-    const trimmedLabel = label.trim();
-    const hasSettingsPath = trimmedSettingsPath.length > 0;
-    const hasVaultRoot = trimmedVaultRootPath.length > 0;
-
-    if (!trimmedId) {
-      setError("id / projectId est obligatoire.");
-      setIsSubmitting(false);
-      return;
-    }
-    if (hasSettingsPath && hasVaultRoot) {
-      setError("Ne remplis pas vault.settingsPath et vault.rootPath en même temps.");
-      setIsSubmitting(false);
-      return;
-    }
-    if (!hasSettingsPath && !hasVaultRoot) {
-      setError("Déclare soit vault.rootPath, soit vault.settingsPath.");
-      setIsSubmitting(false);
-      return;
-    }
-    if (!trimmedRepoRootPath) {
-      setError("repo.rootPath est obligatoire.");
-      setIsSubmitting(false);
-      return;
-    }
-
-    const payload: Record<string, unknown> = {
-      id: trimmedId,
-      vault: hasSettingsPath
-        ? { settingsPath: trimmedSettingsPath }
-        : { rootPath: trimmedVaultRootPath },
-      repo: { rootPath: trimmedRepoRootPath },
-    };
-    if (trimmedLabel) {
-      payload.label = trimmedLabel;
-    }
-
-    try {
-      const response = await fetch("/api/workspaces", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-      let data: unknown = null;
-      try {
-        data = await response.json();
-      } catch {
-        data = null;
-      }
-
-      if (!response.ok) {
-        const message =
-          data &&
-          typeof data === "object" &&
-          "error" in data &&
-          typeof (data as { error?: unknown }).error === "string"
-            ? ((data as { error: string }).error ?? "Erreur lors de la création du workspace.")
-            : "Erreur lors de la création du workspace.";
-        setError(message);
-        setSnippet(JSON.stringify(payload, null, 2));
-        return;
-      }
-
-      setSuccess("Workspace créé et ajouté à workspaces.json.");
-      const serialized =
-        data && typeof data === "object"
-          ? JSON.stringify(data, null, 2)
-          : JSON.stringify(payload, null, 2);
-      setSnippet(serialized);
-      setId("");
-      setLabel("");
-      setSettingsPath("");
-      setVaultRootPath("");
-      setRepoRootPath("");
-    } catch (networkError) {
-      console.error("[NewWorkspaceForm] Impossible de créer le workspace", networkError);
-      setError("Erreur réseau ou serveur.");
-      setSnippet(JSON.stringify(payload, null, 2));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  return (
-    <form onSubmit={handleGenerate} className="space-y-4">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900/50">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
-            Côté code
-          </p>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs text-slate-700 dark:text-slate-200">
-              id / projectId
-            </Label>
-            <Input
-              value={id}
-              onChange={(e) => setId(e.target.value)}
-              className="h-9 border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
-              placeholder="ex: therese-v3"
-            />
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Utilisé comme paramètre{" "}
-              <code className="text-[11px]">projectId</code> dans l’URL
-              `/board`.
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs text-slate-700 dark:text-slate-200">
-              label (optionnel)
-            </Label>
-            <Input
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              className="h-9 border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
-              placeholder="Nom lisible du projet"
-            />
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Nom affiché dans la liste des boards.
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs text-slate-700 dark:text-slate-200">
-              Dossier racine du dépôt
-            </Label>
-            <PathCombobox
-              inputId={repoPathId}
-              value={repoRootPath}
-              onChange={setRepoRootPath}
-              placeholder="/chemin/vers/mon/repo"
-              suggestions={repoSuggestions}
-            />
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Chemin absolu vers ton dépôt (un dossier Git est recommandé pour toutes les features liées au code).
-            </p>
-          </div>
-        </div>
-
-        <div className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900/50">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
-            Côté vault
-          </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Renseigne <strong className="font-semibold">un seul</strong> champ : <code className="text-[11px]">vault.rootPath</code> (recommandé){" "}
-            ou <code className="text-[11px]">vault.settingsPath</code> (legacy).
-          </p>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs text-slate-700 dark:text-slate-200">
-              Dossier racine du vault
-            </Label>
-            <PathCombobox
-              inputId={vaultPathId}
-              value={vaultRootPath}
-              onChange={setVaultRootPath}
-              placeholder="/chemin/vers/mon/vault"
-              suggestions={vaultSuggestions}
-            />
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Contient (ou contiendra) <code className="text-[11px]">_global_settings.md</code> et les colonnes racine du projet.
-            </p>
-          </div>
-
-          <p className="text-center text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-            — ou —
-          </p>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs text-slate-700 dark:text-slate-200">
-              vault.settingsPath (legacy)
-            </Label>
-            <Input
-              value={settingsPath}
-              onChange={(e) => setSettingsPath(e.target.value)}
-              className="h-9 border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
-              placeholder="/chemin/vers/_global_settings.md"
-            />
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Chemin absolu vers{" "}
-              <code className="text-[11px]">_global_settings.md</code> si tu utilises la configuration historique.
-            </p>
-          </div>
-
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Obsiflow lit le reste de la config (projectRoot, colonnes, etc.) directement dans ce fichier.
-          </p>
-        </div>
-      </div>
-
-      <div className="space-y-2">
-        {error && (
-          <Alert className="border border-rose-200 bg-rose-50/90 py-2 text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-100">
-            <AlertDescription className="text-xs">{error}</AlertDescription>
-          </Alert>
-        )}
-        {success && (
-          <Alert className="border border-emerald-200 bg-emerald-50/80 py-2 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/30 dark:text-emerald-100">
-            <AlertDescription className="text-xs">{success}</AlertDescription>
-          </Alert>
-        )}
-      </div>
-
-      <div className="flex items-center gap-3">
-        <Button
-          type="submit"
-          size="sm"
-          disabled={isSubmitting}
-          className="bg-gradient-to-r from-emerald-500 to-teal-500 px-4 text-sm font-semibold text-white shadow-lg hover:from-emerald-500 hover:to-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 dark:from-emerald-400 dark:to-teal-400"
-        >
-          {isSubmitting ? "Création..." : "Créer le workspace"}
-        </Button>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-          Le workspace est automatiquement ajouté à la configuration.
-        </p>
-      </div>
-
-      <div className="space-y-2">
-        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
-          Aperçu du JSON enregistré
-        </p>
-        <div className="relative group">
-          {/* Bouton Copy */}
-          <div className="z-50 pointer-events-none absolute right-2 top-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={handleCopy}
-              className="pointer-events-auto h-7 w-16 rounded-md border border-slate-300 
-               bg-white/60 text-slate-700 hover:bg-white 
-               dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800
-               opacity-0 group-hover:opacity-100 transition-all duration-200 flex items-center justify-center"
-            >
-              {copied ? (
-                <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
-                  Copié
-                </span>
-              ) : (
-                <Copy className="h-4 w-4" />
-              )}
-            </Button>
-          </div>
-
-          {/* ScrollArea */}
-          <ScrollArea className="max-h-40 rounded-xl border border-slate-200 bg-slate-50 p-3 pr-10 text-xs shadow-inner dark:border-slate-800 dark:bg-slate-950/60">
-            <pre className="font-mono whitespace-pre-wrap break-words text-slate-800 dark:text-slate-100">
-              {snippet}
-            </pre>
-          </ScrollArea>
-        </div>
-      </div>
-    </form>
   );
 }
 
@@ -697,26 +415,599 @@ function BoardPickerDialog({ open, onOpenChange, boards }: BoardPickerDialogProp
   );
 }
 
-type NewWorkspaceDialogProps = {
+type NewWorkspaceWizardDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaces: Workspace[];
 };
 
-function NewWorkspaceDialog({
+type WizardFormState = {
+  id: string;
+  label: string;
+  description: string;
+  repoRootPath: string;
+  vaultMode: "rootPath" | "settingsPath";
+  vaultRootPath: string;
+  vaultSettingsPath: string;
+};
+
+type WizardFieldErrors = Partial<
+  Pick<
+    WizardFormState,
+    "id" | "repoRootPath" | "vaultRootPath" | "vaultSettingsPath"
+  >
+>;
+
+const WIZARD_INITIAL_STATE: WizardFormState = {
+  id: "",
+  label: "",
+  description: "",
+  repoRootPath: "",
+  vaultMode: "rootPath",
+  vaultRootPath: "",
+  vaultSettingsPath: "",
+};
+
+const NEW_WORKSPACE_STEPS = [
+  {
+    title: "Identité",
+    description: "Définis l’id utilisé dans l’URL du board.",
+  },
+  {
+    title: "Dépôt",
+    description: "Associe ton repository Git.",
+  },
+  {
+    title: "Vault",
+    description: "Choisis la configuration vault.",
+  },
+  {
+    title: "Récap",
+    description: "Vérifie avant création.",
+  },
+  {
+    title: "Succès",
+    description: "Workspace ajouté.",
+  },
+];
+
+function NewWorkspaceWizardDialog({
   open,
   onOpenChange,
   workspaces,
-}: NewWorkspaceDialogProps) {
+}: NewWorkspaceWizardDialogProps) {
+  const safeWorkspaces = React.useMemo(
+    () => (Array.isArray(workspaces) ? workspaces : []),
+    [workspaces]
+  );
+  const { repoSuggestions, vaultSuggestions } = React.useMemo(
+    () => buildPathSuggestions(safeWorkspaces),
+    [safeWorkspaces]
+  );
+  const [currentStep, setCurrentStep] = React.useState(0);
+  const [formState, setFormState] = React.useState<WizardFormState>(WIZARD_INITIAL_STATE);
+  const [fieldErrors, setFieldErrors] = React.useState<WizardFieldErrors>({});
+  const [showStepErrors, setShowStepErrors] = React.useState(false);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const [creationError, setCreationError] = React.useState("");
+  const [resultSnippet, setResultSnippet] = React.useState("");
+  const [copiedPreview, setCopiedPreview] = React.useState(false);
+  const [copiedResult, setCopiedResult] = React.useState(false);
+  const [createdWorkspaceId, setCreatedWorkspaceId] = React.useState<string | null>(null);
+  const repoPathId = React.useId();
+  const vaultPathId = React.useId();
+
+  const previewPayload = React.useMemo(
+    () => JSON.stringify(buildWorkspacePayload(formState), null, 2),
+    [formState]
+  );
+
+  const validateStep = React.useCallback(
+    (stepIndex: number, state: WizardFormState) => {
+      const errors: WizardFieldErrors = {};
+      const trimmedId = state.id.trim();
+      const trimmedRepoRoot = state.repoRootPath.trim();
+      const trimmedVaultRoot = state.vaultRootPath.trim();
+      const trimmedVaultSettings = state.vaultSettingsPath.trim();
+
+      if (stepIndex === 0 && !trimmedId) {
+        errors.id = "L’id est obligatoire.";
+      }
+      if (stepIndex === 1 && !trimmedRepoRoot) {
+        errors.repoRootPath = "Déclare un repo.rootPath.";
+      }
+      if (stepIndex === 2) {
+        if (state.vaultMode === "rootPath" && !trimmedVaultRoot) {
+          errors.vaultRootPath = "Déclare un vault.rootPath.";
+        }
+        if (state.vaultMode === "settingsPath" && !trimmedVaultSettings) {
+          errors.vaultSettingsPath = "Déclare un vault.settingsPath.";
+        }
+      }
+
+      return errors;
+    },
+    []
+  );
+
+  const validateAllSteps = React.useCallback(
+    (state: WizardFormState) => {
+      return {
+        ...validateStep(0, state),
+        ...validateStep(1, state),
+        ...validateStep(2, state),
+      };
+    },
+    [validateStep]
+  );
+
+  const resetWizard = React.useCallback(() => {
+    setCurrentStep(0);
+    setFormState(WIZARD_INITIAL_STATE);
+    setFieldErrors({});
+    setShowStepErrors(false);
+    setIsSubmitting(false);
+    setCreationError("");
+    setResultSnippet("");
+    setCopiedPreview(false);
+    setCopiedResult(false);
+    setCreatedWorkspaceId(null);
+  }, []);
+
+  React.useEffect(() => {
+    if (!open) {
+      resetWizard();
+    }
+  }, [open, resetWizard]);
+
+  React.useEffect(() => {
+    if (showStepErrors) {
+      setFieldErrors(validateStep(currentStep, formState));
+    }
+  }, [currentStep, formState, showStepErrors, validateStep]);
+
+  const goToStep = (stepIndex: number) => {
+    setShowStepErrors(false);
+    setFieldErrors({});
+    setCreationError("");
+    setCurrentStep(stepIndex);
+  };
+
+  const handleNext = () => {
+    if (isSubmitting || currentStep >= NEW_WORKSPACE_STEPS.length - 2) return;
+    const errors = validateStep(currentStep, formState);
+    if (Object.keys(errors).length > 0) {
+      setShowStepErrors(true);
+      setFieldErrors(errors);
+      return;
+    }
+    goToStep(currentStep + 1);
+  };
+
+  const handlePrevious = () => {
+    if (currentStep === 0 || isSubmitting) return;
+    goToStep(currentStep - 1);
+  };
+
+  const handleSubmit = async () => {
+    if (isSubmitting) return;
+    const errors = validateAllSteps(formState);
+    if (Object.keys(errors).length > 0) {
+      setShowStepErrors(true);
+      setFieldErrors(errors);
+      return;
+    }
+
+    setIsSubmitting(true);
+    setCreationError("");
+    setResultSnippet("");
+
+    const payload = buildWorkspacePayload(formState);
+
+    try {
+      const response = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      let data: unknown = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+
+      if (!response.ok) {
+        const message =
+          data &&
+          typeof data === "object" &&
+          "error" in data &&
+          typeof (data as { error?: unknown }).error === "string"
+            ? ((data as { error: string }).error ?? "Erreur lors de la création du workspace.")
+            : "Erreur lors de la création du workspace.";
+        setCreationError(message);
+        setResultSnippet(JSON.stringify(payload, null, 2));
+        return;
+      }
+
+      const serialized =
+        data && typeof data === "object"
+          ? JSON.stringify(data, null, 2)
+          : JSON.stringify(payload, null, 2);
+      setResultSnippet(serialized);
+      setCreatedWorkspaceId(formState.id.trim());
+      goToStep(4);
+    } catch (networkError) {
+      console.error("[NewWorkspaceWizardDialog] Impossible de créer le workspace", networkError);
+      setCreationError("Erreur réseau ou serveur.");
+      setResultSnippet(JSON.stringify(payload, null, 2));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCopyPreview = () => {
+    navigator.clipboard.writeText(previewPayload);
+    setCopiedPreview(true);
+    setTimeout(() => setCopiedPreview(false), 1500);
+  };
+
+  const handleCopyResult = () => {
+    if (!resultSnippet) return;
+    navigator.clipboard.writeText(resultSnippet);
+    setCopiedResult(true);
+    setTimeout(() => setCopiedResult(false), 1500);
+  };
+
+  const handleOpenBoard = () => {
+    const trimmedId = createdWorkspaceId?.trim();
+    if (!trimmedId) {
+      window.location.href = "/board";
+      return;
+    }
+    const param = encodeURIComponent(trimmedId);
+    window.location.href = `/board?${BOARD_LINK_PARAM}=${param}`;
+  };
+
+  const handleViewWorkspacesList = () => {
+    onOpenChange(false);
+    window.requestAnimationFrame(() => {
+      const section = document.getElementById("workspaces-list");
+      section?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const renderStepContent = () => {
+    switch (currentStep) {
+      case 0:
+        return (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs text-slate-700 dark:text-slate-200">id / projectId</Label>
+              <Input
+                value={formState.id}
+                onChange={(event) => setFormState((prev) => ({ ...prev, id: event.target.value }))}
+                placeholder="ex: therese-v3"
+                className="h-9 border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
+              />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Utilisé comme paramètre <code className="text-[11px]">projectId</code> dans l’URL `/board`.
+              </p>
+              {fieldErrors.id && showStepErrors && (
+                <p className="text-xs text-rose-600">{fieldErrors.id}</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs text-slate-700 dark:text-slate-200">label (optionnel)</Label>
+              <Input
+                value={formState.label}
+                onChange={(event) => setFormState((prev) => ({ ...prev, label: event.target.value }))}
+                placeholder="Nom lisible du projet"
+                className="h-9 border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs text-slate-700 dark:text-slate-200">description (optionnel)</Label>
+              <Textarea
+                value={formState.description}
+                onChange={(event) => setFormState((prev) => ({ ...prev, description: event.target.value }))}
+                placeholder="Quelques mots sur ce workspace"
+                className="min-h-[72px] border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
+              />
+            </div>
+          </div>
+        );
+      case 1:
+        return (
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs text-slate-700 dark:text-slate-200">repo.rootPath</Label>
+              <PathCombobox
+                inputId={repoPathId}
+                value={formState.repoRootPath}
+                onChange={(value) => setFormState((prev) => ({ ...prev, repoRootPath: value }))}
+                placeholder="/chemin/vers/mon/repo"
+                suggestions={repoSuggestions}
+              />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Chemin absolu vers le dépôt. Recommandé : un dossier Git racine.
+              </p>
+              {fieldErrors.repoRootPath && showStepErrors && (
+                <p className="text-xs text-rose-600">{fieldErrors.repoRootPath}</p>
+              )}
+            </div>
+          </div>
+        );
+      case 2:
+        return (
+          <div className="space-y-4">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {[
+                { key: "rootPath", label: "vault.rootPath (recommandé)", helper: "Obsiflow crée/maintient _global_settings.md" },
+                { key: "settingsPath", label: "vault.settingsPath (legacy)", helper: "Pointe vers _global_settings.md existant" },
+              ].map((option) => {
+                const active = formState.vaultMode === option.key;
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => setFormState((prev) => ({ ...prev, vaultMode: option.key as WizardFormState["vaultMode"] }))}
+                    className={`rounded-lg border px-3 py-2 text-left text-sm transition ${
+                      active
+                        ? "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-400/60 dark:bg-emerald-400/10 dark:text-emerald-100"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    }`}
+                  >
+                    <p className="font-semibold">{option.label}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">{option.helper}</p>
+                  </button>
+                );
+              })}
+            </div>
+            {formState.vaultMode === "rootPath" ? (
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-700 dark:text-slate-200">vault.rootPath</Label>
+                <PathCombobox
+                  inputId={vaultPathId}
+                  value={formState.vaultRootPath}
+                  onChange={(value) => setFormState((prev) => ({ ...prev, vaultRootPath: value }))}
+                  placeholder="/chemin/vers/mon/vault"
+                  suggestions={vaultSuggestions}
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Obsiflow utilisera/initialisera <code className="text-[11px]">_global_settings.md</code> dans ce dossier.
+                </p>
+                {fieldErrors.vaultRootPath && showStepErrors && (
+                  <p className="text-xs text-rose-600">{fieldErrors.vaultRootPath}</p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-700 dark:text-slate-200">vault.settingsPath</Label>
+                <Input
+                  value={formState.vaultSettingsPath}
+                  onChange={(event) =>
+                    setFormState((prev) => ({ ...prev, vaultSettingsPath: event.target.value }))
+                  }
+                  placeholder="/chemin/vers/_global_settings.md"
+                  className="h-9 border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Doit pointer directement vers <code className="text-[11px]">_global_settings.md</code>.
+                </p>
+                {fieldErrors.vaultSettingsPath && showStepErrors && (
+                  <p className="text-xs text-rose-600">{fieldErrors.vaultSettingsPath}</p>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      case 3:
+        return (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 text-sm dark:border-slate-800 dark:bg-slate-950/40">
+              <p>
+                <strong>id :</strong> {formState.id || "—"}
+              </p>
+              {formState.label && (
+                <p>
+                  <strong>label :</strong> {formState.label}
+                </p>
+              )}
+              <p>
+                <strong>repo.rootPath :</strong> {formState.repoRootPath || "—"}
+              </p>
+              <p>
+                <strong>{formState.vaultMode === "rootPath" ? "vault.rootPath" : "vault.settingsPath"} :</strong>{" "}
+                {formState.vaultMode === "rootPath" ? formState.vaultRootPath || "—" : formState.vaultSettingsPath || "—"}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
+                Aperçu JSON
+              </p>
+              <div className="relative group">
+                <div className="pointer-events-none absolute right-2 top-2 z-10">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={handleCopyPreview}
+                    className="pointer-events-auto h-7 w-16 rounded-md border border-slate-300 bg-white/70 text-slate-700 hover:bg-white dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
+                  >
+                    {copiedPreview ? (
+                      <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">Copié</span>
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
+                  </Button>
+                </div>
+                <ScrollArea className="max-h-48 rounded-xl border border-slate-200 bg-white/80 p-3 pr-10 text-xs shadow-inner dark:border-slate-800 dark:bg-slate-950/60">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-slate-800 dark:text-slate-100">
+                    {previewPayload}
+                  </pre>
+                </ScrollArea>
+              </div>
+            </div>
+            {creationError && (
+              <p className="text-sm text-rose-600 dark:text-rose-400">{creationError}</p>
+            )}
+          </div>
+        );
+      case 4:
+        return (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-sm text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-950/20 dark:text-emerald-100">
+              Workspace créé et ajouté à <code className="text-[11px]">workspaces.json</code>.
+            </div>
+            {resultSnippet && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
+                  Résultat JSON
+                </p>
+                <div className="relative group">
+                  <div className="pointer-events-none absolute right-2 top-2 z-10">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={handleCopyResult}
+                      className="pointer-events-auto h-7 w-16 rounded-md border border-slate-300 bg-white/70 text-slate-700 hover:bg-white dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
+                    >
+                      {copiedResult ? (
+                        <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">Copié</span>
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                    </Button>
+                  </div>
+                  <ScrollArea className="max-h-48 rounded-xl border border-slate-200 bg-white/80 p-3 pr-10 text-xs shadow-inner dark:border-slate-800 dark:bg-slate-950/60">
+                    <pre className="whitespace-pre-wrap break-words font-mono text-slate-800 dark:text-slate-100">
+                      {resultSnippet}
+                    </pre>
+                  </ScrollArea>
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-3">
+              <Button onClick={handleOpenBoard} className="bg-gradient-to-r from-emerald-500 to-teal-500 px-4 text-sm font-semibold text-white shadow-lg hover:from-emerald-500 hover:to-emerald-400 dark:from-emerald-400 dark:to-teal-400">
+                Ouvrir
+              </Button>
+              <Button variant="outline" onClick={handleViewWorkspacesList} className="text-sm">
+                Voir la liste des workspaces
+              </Button>
+            </div>
+          </div>
+        );
+      default:
+        return null;
+    }
+  };
+
+  const showNavigation = currentStep < NEW_WORKSPACE_STEPS.length - 1;
+  const isReviewStep = currentStep === 3;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Créer un board</DialogTitle>
-          <DialogDescription>Ajoute un workspace et visualise immédiatement le JSON enregistré.</DialogDescription>
+          <DialogTitle>Assistant de création d’un workspace</DialogTitle>
+          <DialogDescription>Accompagnement étape par étape avec validations et récapitulatif final.</DialogDescription>
         </DialogHeader>
-        <NewWorkspaceForm workspaces={workspaces} />
+        <div className="space-y-6 py-2">
+          <WizardStepIndicator steps={NEW_WORKSPACE_STEPS} currentStep={currentStep} />
+          {renderStepContent()}
+          {showNavigation && (
+            <div className="flex items-center justify-between border-t border-slate-200 pt-4 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handlePrevious}
+                disabled={currentStep === 0 || isSubmitting}
+              >
+                Précédent
+              </Button>
+              {!isReviewStep ? (
+                <Button type="button" onClick={handleNext} disabled={isSubmitting}>
+                  Suivant
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={isSubmitting}
+                  className="bg-gradient-to-r from-emerald-500 to-teal-500 px-4 text-sm font-semibold text-white shadow-lg hover:from-emerald-500 hover:to-emerald-400 dark:from-emerald-400 dark:to-teal-400"
+                >
+                  {isSubmitting ? "Création..." : "Créer le workspace"}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );
+}
+
+type WizardStepIndicatorProps = {
+  steps: { title: string; description: string }[];
+  currentStep: number;
+};
+
+function WizardStepIndicator({ steps, currentStep }: WizardStepIndicatorProps) {
+  return (
+    <ol className="grid gap-3 sm:grid-cols-5">
+      {steps.map((step, index) => {
+        const isActive = currentStep === index;
+        const isCompleted = currentStep > index;
+        return (
+          <li
+            key={step.title}
+            className={`rounded-xl border p-3 text-sm ${
+              isActive
+                ? "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-400/60 dark:bg-emerald-400/10 dark:text-emerald-100"
+                : isCompleted
+                  ? "border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-100"
+                  : "border-slate-200 bg-white text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400"
+            }`}
+          >
+            <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Étape {index + 1}
+            </p>
+            <p className="font-semibold">{step.title}</p>
+            <p className="text-xs">{step.description}</p>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function buildWorkspacePayload(state: WizardFormState): Record<string, unknown> {
+  const trimmedId = state.id.trim();
+  const trimmedLabel = state.label.trim();
+  const trimmedDescription = state.description.trim();
+  const trimmedRepo = state.repoRootPath.trim();
+  const trimmedVaultRoot = state.vaultRootPath.trim();
+  const trimmedSettings = state.vaultSettingsPath.trim();
+
+  const payload: Record<string, unknown> = {
+    id: trimmedId,
+    repo: { rootPath: trimmedRepo },
+    vault:
+      state.vaultMode === "rootPath"
+        ? { rootPath: trimmedVaultRoot }
+        : { settingsPath: trimmedSettings },
+  };
+
+  if (trimmedLabel) {
+    payload.label = trimmedLabel;
+  }
+  if (trimmedDescription) {
+    payload.description = trimmedDescription;
+  }
+
+  return payload;
 }

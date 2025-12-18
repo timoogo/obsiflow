@@ -38,5 +38,15 @@
     "repo": {
       "rootPath": "/home/timogo/Documents/obsiflow-vaults/fixtures/vault-edge-cases/repo"
     }
+  },
+  {
+    "id": "ratp",
+    "label": "ratp",
+    "vault": {
+      "rootPath": "/home/timogo/Documents/obsiflow-vaults/ratp-pmr-reliability"
+    },
+    "repo": {
+      "rootPath": "/home/timogo/Documents/projects/ratp-pmr-reliability"
+    }
   }
 ]
