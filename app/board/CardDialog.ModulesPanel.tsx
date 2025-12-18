@@ -17,6 +17,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import {
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
@@ -110,6 +116,16 @@ type SymbolChecklistItem = {
   checked: boolean;
 };
 
+type SymbolSaveOptions = {
+  autoSave: boolean;
+  debounceMs: number;
+};
+
+const DEFAULT_SYMBOL_SAVE_OPTIONS: SymbolSaveOptions = {
+  autoSave: false,
+  debounceMs: 700,
+};
+
 type ContextFileSymbolsResponse = {
   ok?: boolean;
   symbols?: {
@@ -127,6 +143,19 @@ type ContextFileCommentResponse = {
   error?: string;
 };
 
+type ContextFileMetaEntry = {
+  order: string[];
+  loaded: boolean;
+};
+
+type ContextFileMetaResponse = {
+  ok?: boolean;
+  meta?: {
+    order: string[];
+  };
+  error?: string;
+};
+
 const CHECKLIST_LINE_PATTERN = /^[-*]\s+\[[ xX]\]\s+/;
 
 function generateChecklistId() {
@@ -138,12 +167,6 @@ function generateChecklistId() {
 
 function normalizeCommentContent(value: string) {
   return value.replace(/\r\n/g, "\n");
-}
-
-function isChecklistContent(value: string) {
-  return normalizeCommentContent(value)
-    .split("\n")
-    .some((line) => CHECKLIST_LINE_PATTERN.test(line.trim()));
 }
 
 function parseChecklistContent(value: string): SymbolChecklistItem[] {
@@ -172,6 +195,100 @@ function serializeChecklistItems(items: SymbolChecklistItem[]) {
       (item) => `- [${item.checked ? "x" : " "}] ${item.label ?? ""}`.trimEnd()
     )
     .join("\n");
+}
+
+type ParsedCommentContent = {
+  checklistItems: SymbolChecklistItem[];
+  notes: string;
+  hasChecklist: boolean;
+  hasNotes: boolean;
+};
+
+type SerializeCommentContentInput = {
+  checklistItems: SymbolChecklistItem[];
+  notes: string;
+  checklistEnabled: boolean;
+  notesEnabled: boolean;
+};
+
+function parseCommentContent(content: string): ParsedCommentContent {
+  const normalized = normalizeCommentContent(content);
+  if (!normalized) {
+    return {
+      checklistItems: [],
+      notes: "",
+      hasChecklist: false,
+      hasNotes: false,
+    };
+  }
+  const checklistLines: string[] = [];
+  const noteLines: string[] = [];
+  normalized.split("\n").forEach((line) => {
+    if (CHECKLIST_LINE_PATTERN.test(line.trim())) {
+      checklistLines.push(line);
+    } else {
+      noteLines.push(line);
+    }
+  });
+  const checklistText = checklistLines.join("\n");
+  const notesRaw = noteLines.join("\n");
+  const checklistItems = checklistText
+    ? parseChecklistContent(checklistText)
+    : [];
+  const notes = notesRaw.trimEnd();
+  const hasChecklist = checklistItems.length > 0;
+  const hasNotes = notes.trim().length > 0;
+  return {
+    checklistItems,
+    notes,
+    hasChecklist,
+    hasNotes,
+  };
+}
+
+function serializeCommentContent({
+  checklistItems,
+  notes,
+  checklistEnabled,
+  notesEnabled,
+}: SerializeCommentContentInput) {
+  const sections: string[] = [];
+  if (checklistEnabled) {
+    const serializedChecklist = serializeChecklistItems(checklistItems).trimEnd();
+    if (serializedChecklist) {
+      sections.push(serializedChecklist);
+    }
+  }
+  if (notesEnabled) {
+    const normalizedNotes = normalizeCommentContent(notes).trimEnd();
+    if (normalizedNotes) {
+      sections.push(normalizedNotes);
+    }
+  }
+  return sections.join("\n\n").trimEnd();
+}
+
+function sortByYamlOrder<T extends { name: string }>(
+  items: T[],
+  order: string[]
+) {
+  if (!order.length) {
+    return items.slice();
+  }
+  const seen = new Set<string>();
+  const pinned = order
+    .map((name) => items.find((item) => item.name === name))
+    .filter((item): item is T => Boolean(item))
+    .map((item) => {
+      seen.add(item.name);
+      return item;
+    });
+  const rest = items.filter((item) => !seen.has(item.name));
+  return [...pinned, ...rest];
+}
+
+function getSymbolKey(contextFileId: string, symbolName: string) {
+  return `${contextFileId}::${symbolName}`;
 }
 
 type ChecklistHandlers = {
@@ -294,12 +411,13 @@ export function ModulesPanel({
   const [contextFileDocState, setContextFileDocState] = useState<
     Record<string, ContextFileDocEntry>
   >({});
+  const [contextFileMetaState, setContextFileMetaState] = useState<
+    Record<string, ContextFileMetaEntry>
+  >({});
   const [selectedSymbol, setSelectedSymbol] = useState<SelectedSymbolEntry | null>(null);
   const [symbolDialogOpen, setSymbolDialogOpen] = useState(false);
   const [symbolDialogLoading, setSymbolDialogLoading] = useState(false);
   const [symbolDialogError, setSymbolDialogError] = useState<string | null>(null);
-  const [symbolDialogMode, setSymbolDialogMode] = useState<"text" | "checklist">("text");
-  const [symbolDialogContent, setSymbolDialogContent] = useState("");
   const [symbolDialogOriginalContent, setSymbolDialogOriginalContent] = useState("");
   const [symbolDialogChecklistItems, setSymbolDialogChecklistItems] = useState<
     SymbolChecklistItem[]
@@ -311,8 +429,16 @@ export function ModulesPanel({
   const [symbolDialogSaving, setSymbolDialogSaving] = useState(false);
   const [symbolDialogDeleting, setSymbolDialogDeleting] = useState(false);
   const [symbolDialogOpening, setSymbolDialogOpening] = useState(false);
+  const [symbolDialogNotes, setSymbolDialogNotes] = useState("");
+  const [symbolChecklistEnabled, setSymbolChecklistEnabled] = useState(false);
+  const [symbolNotesEnabled, setSymbolNotesEnabled] = useState(false);
+  const [symbolSaveOptions, setSymbolSaveOptions] = useState<
+    Record<string, SymbolSaveOptions>
+  >({});
+  const [isDirty, setIsDirty] = useState(false);
   const itemInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRef = useRef<string | null>(null);
+  const autoSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const moduleOrderMap = useMemo(() => {
     const map = new Map<string, number>();
     flattenModules(modules).forEach((entry, index) => {
@@ -320,13 +446,54 @@ export function ModulesPanel({
     });
     return map;
   }, [modules]);
-  const symbolDialogCurrentContent =
-    symbolDialogMode === "checklist"
-      ? serializeChecklistItems(symbolDialogChecklistItems)
-      : normalizeCommentContent(symbolDialogContent);
+  const symbolDialogCurrentContent = serializeCommentContent({
+    checklistItems: symbolDialogChecklistItems,
+    notes: symbolDialogNotes,
+    checklistEnabled: symbolChecklistEnabled,
+    notesEnabled: symbolNotesEnabled,
+  });
   const symbolDialogDirty =
     symbolDialogCurrentContent !==
     normalizeCommentContent(symbolDialogOriginalContent);
+  const currentSymbolSaveOptions = selectedSymbol
+    ? symbolSaveOptions[
+        getSymbolKey(selectedSymbol.contextFileId, selectedSymbol.name)
+      ] ?? DEFAULT_SYMBOL_SAVE_OPTIONS
+    : DEFAULT_SYMBOL_SAVE_OPTIONS;
+  const clearAutoSaveTimeout = useCallback(() => {
+    if (autoSaveTimeoutRef.current) {
+      clearTimeout(autoSaveTimeoutRef.current);
+      autoSaveTimeoutRef.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    return () => {
+      clearAutoSaveTimeout();
+    };
+  }, [clearAutoSaveTimeout]);
+  useEffect(() => {
+    if (!symbolDialogDirty) {
+      setIsDirty(false);
+      clearAutoSaveTimeout();
+    }
+  }, [clearAutoSaveTimeout, symbolDialogDirty]);
+  useEffect(() => {
+    if (!selectedSymbol) {
+      setIsDirty(false);
+      clearAutoSaveTimeout();
+      return;
+    }
+    const key = getSymbolKey(selectedSymbol.contextFileId, selectedSymbol.name);
+    setSymbolSaveOptions((previous) => {
+      if (previous[key]) {
+        return previous;
+      }
+      return {
+        ...previous,
+        [key]: { ...DEFAULT_SYMBOL_SAVE_OPTIONS },
+      };
+    });
+  }, [clearAutoSaveTimeout, selectedSymbol]);
 
   const registerItemInput = (itemId: string, node: HTMLInputElement | null) => {
     if (node) {
@@ -482,7 +649,10 @@ export function ModulesPanel({
     if (!projectId || !cardId) {
       return;
     }
-    const pendingIds = new Set<string>();
+    const pending = new Map<
+      string,
+      { needsSymbols: boolean; needsMeta: boolean }
+    >();
     modules.forEach((moduleEntry) => {
       if (moduleEntry.kind !== "fileContext") {
         return;
@@ -492,86 +662,191 @@ export function ModulesPanel({
         if (!normalizedPath) {
           return;
         }
-        if (contextFileAnalysisState[file.contextFileId]) {
+        const hasAnalysis = Boolean(
+          contextFileAnalysisState[file.contextFileId]
+        );
+        const metaEntry = contextFileMetaState[file.contextFileId];
+        const needsSymbols = !hasAnalysis;
+        const needsMeta = !metaEntry?.loaded;
+        if (!needsSymbols && !needsMeta) {
           return;
         }
-        pendingIds.add(file.contextFileId);
+        const existing = pending.get(file.contextFileId);
+        if (existing) {
+          pending.set(file.contextFileId, {
+            needsSymbols: existing.needsSymbols || needsSymbols,
+            needsMeta: existing.needsMeta || needsMeta,
+          });
+        } else {
+          pending.set(file.contextFileId, { needsSymbols, needsMeta });
+        }
       });
     });
-    if (pendingIds.size === 0) {
+    if (pending.size === 0) {
       return;
     }
     const abortController = new AbortController();
-    pendingIds.forEach((contextFileId) => {
-      (async () => {
-        try {
-          const params = new URLSearchParams({
-            projectId,
-            cardId,
-            contextFileId,
-          });
-          const response = await fetch(
-            `/api/obsiflow/context-files/symbols?${params.toString()}`,
-            {
-              signal: abortController.signal,
+    pending.forEach(({ needsSymbols, needsMeta }, contextFileId) => {
+      if (needsSymbols) {
+        (async () => {
+          try {
+            const params = new URLSearchParams({
+              projectId,
+              cardId,
+              contextFileId,
+            });
+            const [symbolsResponse, metaResponse] = await Promise.all([
+              fetch(
+                `/api/obsiflow/context-files/symbols?${params.toString()}`,
+                {
+                  signal: abortController.signal,
+                }
+              ),
+              fetch(
+                `/api/obsiflow/context-files/meta?${params.toString()}`,
+                {
+                  signal: abortController.signal,
+                }
+              ),
+            ]);
+            const payload: ContextFileSymbolsResponse =
+              await symbolsResponse.json().catch(() => ({}));
+            if (!symbolsResponse.ok || !payload?.ok) {
+              const message =
+                payload?.error ?? "Impossible de charger les symboles.";
+              throw new Error(message);
             }
-          );
-          const payload: ContextFileSymbolsResponse = await response
-            .json()
-            .catch(() => ({}));
-          if (!response.ok || !payload?.ok) {
+            const normalizedSymbols = {
+              functions: (payload.symbols?.functions ?? []).map((entry) => ({
+                name: entry.name,
+                documented: true,
+              })),
+              constants: (payload.symbols?.constants ?? []).map((entry) => ({
+                name: entry.name,
+                documented: true,
+              })),
+            };
+            const metaPayload: ContextFileMetaResponse =
+              await metaResponse.json().catch(() => ({}));
+            setContextFileAnalysisState((previous) => {
+              if (previous[contextFileId]) {
+                return previous;
+              }
+              return {
+                ...previous,
+                [contextFileId]: {
+                  status: "success",
+                  message: "Prêt",
+                  symbols: normalizedSymbols,
+                },
+              };
+            });
+            if (metaPayload?.ok) {
+              setContextFileMetaState((previous) => ({
+                ...previous,
+                [contextFileId]: {
+                  order: metaPayload.meta?.order ?? [],
+                  loaded: true,
+                },
+              }));
+            } else {
+              setContextFileMetaState((previous) => {
+                if (previous[contextFileId]?.loaded) {
+                  return previous;
+                }
+                return {
+                  ...previous,
+                  [contextFileId]: { order: [], loaded: true },
+                };
+              });
+            }
+          } catch (error) {
+            if (abortController.signal.aborted) {
+              return;
+            }
             const message =
-              payload?.error ?? "Impossible de charger les symboles.";
-            throw new Error(message);
+              error instanceof Error
+                ? error.message
+                : "Impossible de charger les symboles.";
+            setContextFileAnalysisState((previous) => {
+              if (previous[contextFileId]) {
+                return previous;
+              }
+              return {
+                ...previous,
+                [contextFileId]: {
+                  status: "error",
+                  message,
+                },
+              };
+            });
+            setContextFileMetaState((previous) => {
+              if (previous[contextFileId]?.loaded) {
+                return previous;
+              }
+              return {
+                ...previous,
+                [contextFileId]: { order: [], loaded: true },
+              };
+            });
           }
-          const normalizedSymbols = {
-            functions: (payload.symbols?.functions ?? []).map((entry) => ({
-              name: entry.name,
-              documented: true,
-            })),
-            constants: (payload.symbols?.constants ?? []).map((entry) => ({
-              name: entry.name,
-              documented: true,
-            })),
-          };
-          setContextFileAnalysisState((previous) => {
-            if (previous[contextFileId]) {
-              return previous;
+        })();
+        return;
+      }
+      if (needsMeta) {
+        (async () => {
+          try {
+            const params = new URLSearchParams({
+              projectId,
+              cardId,
+              contextFileId,
+            });
+            const metaResponse = await fetch(
+              `/api/obsiflow/context-files/meta?${params.toString()}`,
+              {
+                signal: abortController.signal,
+              }
+            );
+            const metaPayload: ContextFileMetaResponse =
+              await metaResponse.json().catch(() => ({}));
+            if (!metaResponse.ok || !metaPayload?.ok) {
+              const message =
+                metaPayload?.error ??
+                "Impossible de charger les métadonnées.";
+              throw new Error(message);
             }
-            return {
+            setContextFileMetaState((previous) => ({
               ...previous,
               [contextFileId]: {
-                status: "success",
-                message: "Prêt",
-                symbols: normalizedSymbols,
+                order: metaPayload.meta?.order ?? [],
+                loaded: true,
               },
-            };
-          });
-        } catch (error) {
-          if (abortController.signal.aborted) {
-            return;
-          }
-          const message =
-            error instanceof Error
-              ? error.message
-              : "Impossible de charger les symboles.";
-          setContextFileAnalysisState((previous) => {
-            if (previous[contextFileId]) {
-              return previous;
+            }));
+          } catch (error) {
+            if (abortController.signal.aborted) {
+              return;
             }
-            return {
-              ...previous,
-              [contextFileId]: {
-                status: "error",
-                message,
-              },
-            };
-          });
-        }
-      })();
+            setContextFileMetaState((previous) => {
+              if (previous[contextFileId]?.loaded) {
+                return previous;
+              }
+              return {
+                ...previous,
+                [contextFileId]: { order: [], loaded: true },
+              };
+            });
+          }
+        })();
+      }
     });
     return () => abortController.abort();
-  }, [cardId, contextFileAnalysisState, modules, projectId]);
+  }, [
+    cardId,
+    contextFileAnalysisState,
+    contextFileMetaState,
+    modules,
+    projectId,
+  ]);
   const analyzeContextFile = useCallback(
     async (contextFileId: string, currentPath: string) => {
       setContextFileAnalysisState((previous) => {
@@ -785,23 +1060,230 @@ export function ModulesPanel({
     },
     [cardId, markSymbolDocumentation, projectId]
   );
+  const persistSymbolDialogContent = useCallback(async () => {
+    if (!selectedSymbol || !projectId || !cardId) {
+      return false;
+    }
+    const { contextFileId, name: symbolName } = selectedSymbol;
+    const contentToPersist = symbolDialogCurrentContent;
+    const trimmedContent = contentToPersist.trim();
+    setSymbolDialogSaving(true);
+    setSymbolDialogError(null);
+    try {
+      if (!trimmedContent) {
+        const response = await fetch(
+          "/api/obsiflow/context-files/comment/delete",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              projectId,
+              cardId,
+              contextFileId,
+              symbolName,
+            }),
+          }
+        );
+        const payload: { ok?: boolean; removed?: boolean; error?: string } =
+          await response.json().catch(() => ({}));
+        if (!response.ok || !payload?.ok) {
+          const message =
+            payload?.error ?? "Impossible de supprimer le commentaire.";
+          throw new Error(message);
+        }
+        setSymbolDialogOriginalContent("");
+        setSymbolDialogDocumented(false);
+        setSymbolDialogContentLocation("none");
+        markSymbolDocumentation(contextFileId, symbolName, false);
+        setSelectedSymbol((previous) => {
+          if (
+            !previous ||
+            previous.contextFileId !== contextFileId ||
+            previous.name !== symbolName
+          ) {
+            return previous;
+          }
+          return { ...previous, documented: false };
+        });
+      } else {
+        const response = await fetch(
+          "/api/obsiflow/context-files/comment/upsert",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              projectId,
+              cardId,
+              contextFileId,
+              symbolName,
+              content: contentToPersist,
+            }),
+          }
+        );
+        const payload: { ok?: boolean; error?: string } = await response
+          .json()
+          .catch(() => ({}));
+        if (!response.ok || !payload?.ok) {
+          const message =
+            payload?.error ?? "Impossible d'enregistrer le commentaire.";
+          throw new Error(message);
+        }
+        setSymbolDialogOriginalContent(contentToPersist);
+        setSymbolDialogDocumented(true);
+        setSymbolDialogContentLocation("comments");
+        markSymbolDocumentation(contextFileId, symbolName, true);
+        setSelectedSymbol((previous) => {
+          if (
+            !previous ||
+            previous.contextFileId !== contextFileId ||
+            previous.name !== symbolName
+          ) {
+            return previous;
+          }
+          return { ...previous, documented: true };
+        });
+      }
+      setIsDirty(false);
+      return true;
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Impossible d'enregistrer le commentaire.";
+      setSymbolDialogError(message);
+      return false;
+    } finally {
+      setSymbolDialogSaving(false);
+    }
+  }, [
+    cardId,
+    markSymbolDocumentation,
+    projectId,
+    selectedSymbol,
+    symbolDialogCurrentContent,
+  ]);
+  const scheduleAutoSave = useCallback(
+    (optionsOverride?: SymbolSaveOptions) => {
+      if (!selectedSymbol) {
+        return;
+      }
+      const options = optionsOverride ?? currentSymbolSaveOptions;
+      if (!options.autoSave) {
+        clearAutoSaveTimeout();
+        return;
+      }
+      const delay = Math.max(0, options.debounceMs ?? 0);
+      clearAutoSaveTimeout();
+      if (delay <= 0) {
+        void persistSymbolDialogContent();
+        return;
+      }
+      autoSaveTimeoutRef.current = setTimeout(() => {
+        autoSaveTimeoutRef.current = null;
+        void persistSymbolDialogContent();
+      }, delay);
+    },
+    [
+      clearAutoSaveTimeout,
+      currentSymbolSaveOptions,
+      persistSymbolDialogContent,
+      selectedSymbol,
+    ]
+  );
+  const handleSymbolContentDirty = useCallback(() => {
+    if (!selectedSymbol) {
+      return;
+    }
+    setIsDirty(true);
+    if (currentSymbolSaveOptions.autoSave) {
+      scheduleAutoSave(currentSymbolSaveOptions);
+    } else {
+      clearAutoSaveTimeout();
+    }
+  }, [
+    clearAutoSaveTimeout,
+    currentSymbolSaveOptions,
+    scheduleAutoSave,
+    selectedSymbol,
+  ]);
+  const flushAutoSave = useCallback(async () => {
+    clearAutoSaveTimeout();
+    if (
+      !selectedSymbol ||
+      !currentSymbolSaveOptions.autoSave ||
+      !isDirty
+    ) {
+      return true;
+    }
+    const success = await persistSymbolDialogContent();
+    return success;
+  }, [
+    clearAutoSaveTimeout,
+    currentSymbolSaveOptions,
+    isDirty,
+    persistSymbolDialogContent,
+    selectedSymbol,
+  ]);
+  const handleSymbolSaveOptionChange = useCallback(
+    (update: Partial<SymbolSaveOptions>) => {
+      if (!selectedSymbol) {
+        return;
+      }
+      const key = getSymbolKey(
+        selectedSymbol.contextFileId,
+        selectedSymbol.name
+      );
+      const currentOptions =
+        symbolSaveOptions[key] ?? DEFAULT_SYMBOL_SAVE_OPTIONS;
+      const nextOptions: SymbolSaveOptions = {
+        ...currentOptions,
+        ...update,
+      };
+      setSymbolSaveOptions((previous) => ({
+        ...previous,
+        [key]: nextOptions,
+      }));
+      if (nextOptions.autoSave && isDirty) {
+        scheduleAutoSave(nextOptions);
+      }
+      if (!nextOptions.autoSave) {
+        clearAutoSaveTimeout();
+      }
+    },
+    [
+      clearAutoSaveTimeout,
+      isDirty,
+      scheduleAutoSave,
+      selectedSymbol,
+      symbolSaveOptions,
+    ]
+  );
   const handleSymbolSelect = useCallback(
     (selection: SelectedSymbolEntry) => {
       if (!projectId || !cardId) {
         return;
       }
-      setSelectedSymbol(selection);
-      setSymbolDialogOpen(true);
-      setSymbolDialogLoading(true);
-      setSymbolDialogError(null);
-      setSymbolDialogMode("text");
-      setSymbolDialogContent("");
-      setSymbolDialogOriginalContent("");
-      setSymbolDialogChecklistItems([]);
-      setSymbolDialogNewItemLabel("");
-      setSymbolDialogDocumented(Boolean(selection.documented));
-      setSymbolDialogContentLocation("none");
       (async () => {
+        const canProceed = await flushAutoSave();
+        if (!canProceed) {
+          return;
+        }
+        setSelectedSymbol(selection);
+        setSymbolDialogOpen(true);
+        setSymbolDialogLoading(true);
+        setSymbolDialogError(null);
+        setSymbolDialogOriginalContent("");
+        setSymbolDialogChecklistItems([]);
+        setSymbolDialogNotes("");
+        setSymbolDialogNewItemLabel("");
+        setSymbolChecklistEnabled(false);
+        setSymbolNotesEnabled(false);
+        setSymbolDialogDocumented(Boolean(selection.documented));
+        setSymbolDialogContentLocation("none");
         try {
           const params = new URLSearchParams({
             projectId,
@@ -822,15 +1304,18 @@ export function ModulesPanel({
             throw new Error(message);
           }
           const normalized = normalizeCommentContent(payload.content ?? "");
-          setSymbolDialogOriginalContent(normalized);
-          if (isChecklistContent(normalized)) {
-            const parsed = parseChecklistContent(normalized);
-            setSymbolDialogChecklistItems(parsed);
-            setSymbolDialogMode("checklist");
-          } else {
-            setSymbolDialogContent(normalized);
-            setSymbolDialogMode("text");
-          }
+          const parsed = parseCommentContent(normalized);
+          setSymbolDialogChecklistItems(parsed.checklistItems);
+          setSymbolDialogNotes(parsed.notes);
+          setSymbolChecklistEnabled(parsed.hasChecklist);
+          setSymbolNotesEnabled(parsed.hasNotes);
+          const canonical = serializeCommentContent({
+            checklistItems: parsed.checklistItems,
+            notes: parsed.notes,
+            checklistEnabled: parsed.hasChecklist,
+            notesEnabled: parsed.hasNotes,
+          });
+          setSymbolDialogOriginalContent(canonical);
           setSymbolDialogDocumented(Boolean(payload.exists));
           setSymbolDialogContentLocation(payload.location ?? "none");
           if (payload.exists) {
@@ -849,6 +1334,7 @@ export function ModulesPanel({
               documented: Boolean(payload.exists),
             };
           });
+          setIsDirty(false);
         } catch (error) {
           const message =
             error instanceof Error
@@ -860,33 +1346,43 @@ export function ModulesPanel({
         }
       })();
     },
-    [cardId, markSymbolDocumentation, projectId]
+    [cardId, flushAutoSave, markSymbolDocumentation, projectId]
   );
   const closeSymbolDialog = useCallback(() => {
     setSymbolDialogOpen(false);
     setSelectedSymbol(null);
     setSymbolDialogLoading(false);
     setSymbolDialogError(null);
-    setSymbolDialogContent("");
+    setSymbolDialogNotes("");
     setSymbolDialogOriginalContent("");
     setSymbolDialogChecklistItems([]);
     setSymbolDialogNewItemLabel("");
     setSymbolDialogDocumented(false);
-    setSymbolDialogMode("text");
+    setSymbolChecklistEnabled(false);
+    setSymbolNotesEnabled(false);
     setSymbolDialogSaving(false);
     setSymbolDialogDeleting(false);
     setSymbolDialogOpening(false);
     setSymbolDialogContentLocation("none");
-  }, []);
+    clearAutoSaveTimeout();
+    setIsDirty(false);
+  }, [clearAutoSaveTimeout]);
   const handleSymbolDialogOpenChange = useCallback(
     (nextOpen: boolean) => {
       if (!nextOpen) {
-        closeSymbolDialog();
+        (async () => {
+          const canClose = await flushAutoSave();
+          if (canClose) {
+            closeSymbolDialog();
+          } else {
+            setSymbolDialogOpen(true);
+          }
+        })();
         return;
       }
       setSymbolDialogOpen(true);
     },
-    [closeSymbolDialog]
+    [closeSymbolDialog, flushAutoSave]
   );
   const handleSymbolDialogDelete = useCallback(async () => {
     if (!selectedSymbol) {
@@ -902,11 +1398,14 @@ export function ModulesPanel({
     if (success) {
       setSymbolDialogDocumented(false);
       setSymbolDialogOriginalContent("");
-      setSymbolDialogContent("");
       setSymbolDialogChecklistItems([]);
+      setSymbolDialogNotes("");
       setSymbolDialogNewItemLabel("");
-      setSymbolDialogMode("text");
+      setSymbolChecklistEnabled(false);
+      setSymbolNotesEnabled(false);
       setSymbolDialogContentLocation("none");
+      clearAutoSaveTimeout();
+      setIsDirty(false);
       setSelectedSymbol((previous) => {
         if (
           !previous ||
@@ -919,74 +1418,11 @@ export function ModulesPanel({
         return { ...previous, documented: false };
       });
     }
-  }, [deleteContextFileComment, selectedSymbol]);
+  }, [clearAutoSaveTimeout, deleteContextFileComment, selectedSymbol]);
   const handleSymbolDialogSave = useCallback(async () => {
-    if (!selectedSymbol || !projectId || !cardId) {
-      return;
-    }
-    const contentToPersist = symbolDialogCurrentContent;
-    setSymbolDialogSaving(true);
-    setSymbolDialogError(null);
-    try {
-      const response = await fetch(
-        "/api/obsiflow/context-files/comment/upsert",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            projectId,
-            cardId,
-            contextFileId: selectedSymbol.contextFileId,
-            symbolName: selectedSymbol.name,
-            content: contentToPersist,
-          }),
-        }
-      );
-      const payload: { ok?: boolean; error?: string } = await response
-        .json()
-        .catch(() => ({}));
-      if (!response.ok || !payload?.ok) {
-        const message =
-          payload?.error ?? "Impossible d'enregistrer le commentaire.";
-        throw new Error(message);
-      }
-      setSymbolDialogOriginalContent(contentToPersist);
-      setSymbolDialogDocumented(true);
-      setSymbolDialogContentLocation("comments");
-      setSelectedSymbol((previous) => {
-        if (
-          !previous ||
-          !selectedSymbol ||
-          previous.contextFileId !== selectedSymbol.contextFileId ||
-          previous.name !== selectedSymbol.name
-        ) {
-          return previous;
-        }
-        return { ...previous, documented: true };
-      });
-      markSymbolDocumentation(
-        selectedSymbol.contextFileId,
-        selectedSymbol.name,
-        true
-      );
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Impossible d'enregistrer le commentaire.";
-      setSymbolDialogError(message);
-    } finally {
-      setSymbolDialogSaving(false);
-    }
-  }, [
-    cardId,
-    markSymbolDocumentation,
-    projectId,
-    selectedSymbol,
-    symbolDialogCurrentContent,
-  ]);
+    clearAutoSaveTimeout();
+    await persistSymbolDialogContent();
+  }, [clearAutoSaveTimeout, persistSymbolDialogContent]);
   const handleSymbolDialogOpenInObsidian = useCallback(async () => {
     if (!selectedSymbol || !projectId || !cardId) {
       return;
@@ -1026,13 +1462,17 @@ export function ModulesPanel({
       setSymbolDialogOpening(false);
     }
   }, [cardId, projectId, selectedSymbol]);
-  const handleSymbolChecklistToggle = useCallback((itemId: string) => {
-    setSymbolDialogChecklistItems((items) =>
-      items.map((item) =>
-        item.id === itemId ? { ...item, checked: !item.checked } : item
-      )
-    );
-  }, []);
+  const handleSymbolChecklistToggle = useCallback(
+    (itemId: string) => {
+      setSymbolDialogChecklistItems((items) =>
+        items.map((item) =>
+          item.id === itemId ? { ...item, checked: !item.checked } : item
+        )
+      );
+      handleSymbolContentDirty();
+    },
+    [handleSymbolContentDirty]
+  );
   const handleSymbolChecklistLabelChange = useCallback(
     (itemId: string, label: string) => {
       setSymbolDialogChecklistItems((items) =>
@@ -1040,14 +1480,19 @@ export function ModulesPanel({
           item.id === itemId ? { ...item, label } : item
         )
       );
+      handleSymbolContentDirty();
     },
-    []
+    [handleSymbolContentDirty]
   );
-  const handleSymbolChecklistRemove = useCallback((itemId: string) => {
-    setSymbolDialogChecklistItems((items) =>
-      items.filter((item) => item.id !== itemId)
-    );
-  }, []);
+  const handleSymbolChecklistRemove = useCallback(
+    (itemId: string) => {
+      setSymbolDialogChecklistItems((items) =>
+        items.filter((item) => item.id !== itemId)
+      );
+      handleSymbolContentDirty();
+    },
+    [handleSymbolContentDirty]
+  );
   const handleSymbolChecklistAdd = useCallback(() => {
     const label = symbolDialogNewItemLabel.trim();
     if (!label) {
@@ -1058,7 +1503,29 @@ export function ModulesPanel({
       { id: generateChecklistId(), label, checked: false },
     ]);
     setSymbolDialogNewItemLabel("");
-  }, [symbolDialogNewItemLabel]);
+    handleSymbolContentDirty();
+  }, [handleSymbolContentDirty, symbolDialogNewItemLabel]);
+  const handleSymbolNotesChange = useCallback(
+    (value: string) => {
+      setSymbolDialogNotes(value);
+      handleSymbolContentDirty();
+    },
+    [handleSymbolContentDirty]
+  );
+  const handleModuleToggle = useCallback(
+    (module: "checklist" | "notes", enabled: boolean) => {
+      if (!selectedSymbol) {
+        return;
+      }
+      if (module === "checklist") {
+        setSymbolChecklistEnabled(enabled);
+      } else {
+        setSymbolNotesEnabled(enabled);
+      }
+      handleSymbolContentDirty();
+    },
+    [handleSymbolContentDirty, selectedSymbol]
+  );
   const getVisibleChecklistIds = (checklistModule: ChecklistModule) => {
     const ids: string[] = [];
     const visit = (items: ChecklistItem[]) => {
@@ -1367,6 +1834,7 @@ export function ModulesPanel({
         newContextFileDrafts={newContextFileDrafts}
         setNewContextFileDrafts={setNewContextFileDrafts}
         contextFileAnalysisState={contextFileAnalysisState}
+        contextFileMetaState={contextFileMetaState}
         onAnalyzeContextFile={analyzeContextFile}
         contextFileDocState={contextFileDocState}
         onOpenDocReference={handleOpenDocReference}
@@ -1381,7 +1849,8 @@ export function ModulesPanel({
   };
 
   const canDeleteSymbol = Boolean(selectedSymbol && symbolDialogDocumented);
-  const canAddChecklistItem = Boolean(symbolDialogNewItemLabel.trim());
+  const canAddChecklistItem =
+    symbolChecklistEnabled && Boolean(symbolDialogNewItemLabel.trim());
   const canSaveSymbol =
     Boolean(selectedSymbol) &&
     !symbolDialogLoading &&
@@ -1398,6 +1867,18 @@ export function ModulesPanel({
           ? "Legacy (functions)"
           : "Legacy (constants)"
       : "";
+  const symbolAutoSaveCheckboxId = selectedSymbol
+    ? `${selectedSymbol.contextFileId}-${selectedSymbol.name}-autosave`
+    : "symbol-autosave";
+  const symbolAutoSaveDebounceId = selectedSymbol
+    ? `${selectedSymbol.contextFileId}-${selectedSymbol.name}-autosave-debounce`
+    : "symbol-autosave-debounce";
+  const symbolChecklistToggleId = selectedSymbol
+    ? `${selectedSymbol.contextFileId}-${selectedSymbol.name}-module-checklist`
+    : "symbol-module-checklist";
+  const symbolNotesToggleId = selectedSymbol
+    ? `${selectedSymbol.contextFileId}-${selectedSymbol.name}-module-notes`
+    : "symbol-module-notes";
 
   return (
     <>
@@ -1499,92 +1980,209 @@ export function ModulesPanel({
                 <p className="text-sm text-muted-foreground">
                   Chargement du contenu…
                 </p>
-              ) : symbolDialogMode === "checklist" ? (
-                <div className="space-y-3">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    Checklist
-                  </p>
+              ) : (
+                <>
                   <div className="space-y-2">
-                    {symbolDialogChecklistItems.length === 0 && (
-                      <p className="text-xs text-muted-foreground">
-                        Aucune tâche. Ajoute une entrée pour commencer.
-                      </p>
-                    )}
-                    {symbolDialogChecklistItems.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center gap-2 rounded border px-2 py-1"
-                      >
+                    <p className="text-xs font-medium text-muted-foreground uppercase">
+                      Modules
+                    </p>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between rounded border px-3 py-2">
+                        <label
+                          htmlFor={symbolChecklistToggleId}
+                          className="text-sm font-medium"
+                        >
+                          Checklist
+                        </label>
                         <Checkbox
-                          checked={item.checked}
-                          onCheckedChange={() =>
-                            handleSymbolChecklistToggle(item.id)
+                          id={symbolChecklistToggleId}
+                          checked={symbolChecklistEnabled}
+                          onCheckedChange={(checked) =>
+                            handleModuleToggle("checklist", checked === true)
                           }
                         />
-                        <input
-                          type="text"
-                          className="flex-1 rounded border px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
-                          value={item.label}
-                          onChange={(event) =>
-                            handleSymbolChecklistLabelChange(
-                              item.id,
-                              event.target.value
-                            )
+                      </div>
+                      <div className="flex items-center justify-between rounded border px-3 py-2">
+                        <label
+                          htmlFor={symbolNotesToggleId}
+                          className="text-sm font-medium"
+                        >
+                          Notes
+                        </label>
+                        <Checkbox
+                          id={symbolNotesToggleId}
+                          checked={symbolNotesEnabled}
+                          onCheckedChange={(checked) =>
+                            handleModuleToggle("notes", checked === true)
                           }
-                          placeholder="Libellé..."
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  {symbolNotesEnabled && (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor={`${symbolNotesToggleId}-textarea`}
+                        className="text-xs font-medium text-muted-foreground"
+                      >
+                        Notes
+                      </label>
+                      <p className="text-xs text-muted-foreground">
+                        Rôle, décisions, pièges, contexte…
+                      </p>
+                      <textarea
+                        id={`${symbolNotesToggleId}-textarea`}
+                        className="min-h-[140px] w-full resize-none rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                        value={symbolDialogNotes}
+                        onChange={(event) =>
+                          handleSymbolNotesChange(event.target.value)
+                        }
+                        placeholder="Ajoute des notes..."
+                      />
+                    </div>
+                  )}
+                  {symbolChecklistEnabled && (
+                    <div className="space-y-3">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Points d’attention
+                      </p>
+                      <div className="space-y-1.5">
+                        {symbolDialogChecklistItems.length === 0 && (
+                          <p className="text-xs text-muted-foreground">
+                            Aucune tâche. Ajoute une entrée pour commencer.
+                          </p>
+                        )}
+                        {symbolDialogChecklistItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center gap-2 rounded border px-2 py-1"
+                          >
+                            <Checkbox
+                              checked={item.checked}
+                              onCheckedChange={() =>
+                                handleSymbolChecklistToggle(item.id)
+                              }
+                            />
+                            <input
+                              type="text"
+                              className="flex-1 rounded border px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                              value={item.label}
+                              onChange={(event) =>
+                                handleSymbolChecklistLabelChange(
+                                  item.id,
+                                  event.target.value
+                                )
+                              }
+                              placeholder="Libellé..."
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => handleSymbolChecklistRemove(item.id)}
+                            >
+                              <Trash2Icon className="h-4 w-4" />
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          value={symbolDialogNewItemLabel}
+                          onChange={(event) =>
+                            setSymbolDialogNewItemLabel(event.target.value)
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              handleSymbolChecklistAdd();
+                            }
+                          }}
+                          placeholder="Nouvelle tâche…"
                         />
                         <Button
                           type="button"
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => handleSymbolChecklistRemove(item.id)}
+                          variant="outline"
+                          onClick={handleSymbolChecklistAdd}
+                          disabled={!canAddChecklistItem}
                         >
-                          <Trash2Icon className="h-4 w-4" />
+                          Ajouter
                         </Button>
                       </div>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={symbolDialogNewItemLabel}
-                      onChange={(event) =>
-                        setSymbolDialogNewItemLabel(event.target.value)
-                      }
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          handleSymbolChecklistAdd();
-                        }
-                      }}
-                      placeholder="Nouvelle tâche…"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={handleSymbolChecklistAdd}
-                      disabled={!canAddChecklistItem}
-                    >
-                      Ajouter
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Commentaire
-                  </label>
-                  <textarea
-                    className="h-48 w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                    value={symbolDialogContent}
-                    onChange={(event) =>
-                      setSymbolDialogContent(event.target.value)
-                    }
-                    placeholder="Ajoute un commentaire..."
-                  />
-                </div>
+                    </div>
+                  )}
+                  {!symbolChecklistEnabled && !symbolNotesEnabled && (
+                    <p className="text-xs italic text-muted-foreground">
+                      Active un module pour commencer.
+                    </p>
+                  )}
+                </>
               )}
+              <Accordion type="single" collapsible className="text-sm">
+                <AccordionItem value="symbol-options">
+                  <AccordionTrigger className="py-2 text-sm font-medium hover:no-underline">
+                    Options
+                  </AccordionTrigger>
+                  <AccordionContent className="rounded-md border bg-muted/30 p-3">
+                    <p className="text-xs text-muted-foreground">
+                      Options de sauvegarde du contexte uniquement.
+                    </p>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <label
+                          htmlFor={symbolAutoSaveCheckboxId}
+                          className="text-sm font-medium"
+                        >
+                          Auto-save
+                        </label>
+                        <Checkbox
+                          id={symbolAutoSaveCheckboxId}
+                          checked={currentSymbolSaveOptions.autoSave}
+                          onCheckedChange={(checked) =>
+                            handleSymbolSaveOptionChange({
+                              autoSave: checked === true,
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor={symbolAutoSaveDebounceId}
+                          className="text-xs font-medium text-muted-foreground"
+                        >
+                          Debounce (ms)
+                        </label>
+                        <Input
+                          id={symbolAutoSaveDebounceId}
+                          type="number"
+                          min={0}
+                          max={5000}
+                          step={50}
+                          className="w-28"
+                          value={currentSymbolSaveOptions.debounceMs}
+                          onChange={(event) => {
+                            const parsed = Number(event.target.value);
+                            const safeValue = Number.isFinite(parsed)
+                              ? Math.min(5000, Math.max(0, parsed))
+                              : 0;
+                            handleSymbolSaveOptionChange({
+                              debounceMs: safeValue,
+                            });
+                          }}
+                          disabled={!currentSymbolSaveOptions.autoSave}
+                        />
+                      </div>
+                    </div>
+                  </AccordionContent>
+                </AccordionItem>
+              </Accordion>
               {!symbolDialogLoading && (
-                <div className="flex justify-end">
+                <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  {currentSymbolSaveOptions.autoSave && (
+                    <p className="text-xs text-muted-foreground">
+                      {isDirty ? "Modification…" : "Enregistré"}
+                    </p>
+                  )}
                   <Button
                     type="button"
                     onClick={handleSymbolDialogSave}
@@ -1713,6 +2311,7 @@ type ModuleCardProps = {
     SetStateAction<Record<string, ContextFileDraft>>
   >;
   contextFileAnalysisState: Record<string, ContextFileAnalysisEntry>;
+  contextFileMetaState: Record<string, ContextFileMetaEntry>;
   onAnalyzeContextFile: (contextFileId: string, currentPath: string) => void;
   contextFileDocState: Record<string, ContextFileDocEntry>;
   onOpenDocReference: (contextFileId: string) => void;
@@ -1865,6 +2464,7 @@ function ModuleCard({
   newContextFileDrafts,
   setNewContextFileDrafts,
   contextFileAnalysisState,
+  contextFileMetaState,
   onAnalyzeContextFile,
   contextFileDocState,
   onOpenDocReference,
@@ -2083,17 +2683,27 @@ function ModuleCard({
                           
                             const functions = analysisState.symbols?.functions ?? [];
                             const constants = analysisState.symbols?.constants ?? [];
+                            const metaOrder =
+                              contextFileMetaState[file.contextFileId]?.order ?? [];
+                            const orderedFunctions = sortByYamlOrder(
+                              functions,
+                              metaOrder
+                            );
+                            const orderedConstants = sortByYamlOrder(
+                              constants,
+                              metaOrder
+                            );
                           
-                            if (functions.length > 0 || constants.length > 0) {
+                            if (orderedFunctions.length > 0 || orderedConstants.length > 0) {
                               messages.push(
                                 <div key="analysis-symbols" className="mt-2 space-y-2">
-                                  {functions.length > 0 && (
+                                  {orderedFunctions.length > 0 && (
                                     <div className="space-y-1">
                                       <p className="text-xs font-medium text-muted-foreground">
                                         Fonctions
                                       </p>
                                       <div className="space-y-1">
-                                        {functions.map((fn) => {
+                                        {orderedFunctions.map((fn) => {
                                           const documented = Boolean(fn.documented);
                                           return (
                                             <button
@@ -2122,13 +2732,13 @@ function ModuleCard({
                                     </div>
                                   )}
 
-                                  {constants.length > 0 && (
+                                  {orderedConstants.length > 0 && (
                                     <div className="space-y-1">
                                       <p className="text-xs font-medium text-muted-foreground">
                                         Constantes
                                       </p>
                                       <div className="space-y-1">
-                                        {constants.map((c) => {
+                                        {orderedConstants.map((c) => {
                                           const documented = Boolean(c.documented);
                                           return (
                                             <button
