@@ -2,14 +2,14 @@ import fs from "fs";
 import path from "path";
 import { normalizeWorkspaceEntry } from "./normalizer";
 import type {
-  WorkspaceConfig,
+  ResolvedWorkspace,
   WorkspaceConfigLegacy,
 } from "./types";
 
 const WORKSPACES_FILE_PATH = path.join(process.cwd(), "workspaces.json");
 
 type WorkspaceCache = {
-  data: WorkspaceConfig[];
+  data: ResolvedWorkspace[];
   mtimeMs: number;
 };
 
@@ -32,7 +32,7 @@ function readWorkspacesFile(): WorkspaceConfigLegacy[] {
   }
 }
 
-function loadWorkspaces(): WorkspaceConfig[] {
+function loadWorkspaces(): ResolvedWorkspace[] {
   const stats = fs.existsSync(WORKSPACES_FILE_PATH)
     ? fs.statSync(WORKSPACES_FILE_PATH)
     : null;
@@ -42,7 +42,7 @@ function loadWorkspaces(): WorkspaceConfig[] {
   }
 
   const rawEntries = readWorkspacesFile();
-  const normalizedEntries: WorkspaceConfig[] = [];
+  const normalizedEntries: ResolvedWorkspace[] = [];
 
   rawEntries.forEach((entry, index) => {
     try {
@@ -69,7 +69,7 @@ export function invalidateWorkspacesCache() {
   workspaceCache = null;
 }
 
-export function listWorkspaceConfigs(): WorkspaceConfig[] {
+export function listWorkspaceConfigs(): ResolvedWorkspace[] {
   try {
     return loadWorkspaces();
   } catch (error) {
@@ -81,7 +81,7 @@ export function listWorkspaceConfigs(): WorkspaceConfig[] {
 
 function resolveWorkspaceByIdOrLabel(
   identifier: string
-): WorkspaceConfig | undefined {
+): ResolvedWorkspace | undefined {
   const workspaces = listWorkspaceConfigs();
   return workspaces.find(
     (entry) =>
@@ -91,7 +91,7 @@ function resolveWorkspaceByIdOrLabel(
   );
 }
 
-export function getWorkspaceConfig(projectId: string): WorkspaceConfig {
+export function getWorkspaceConfig(projectId: string): ResolvedWorkspace {
   const normalizedId = projectId?.trim();
   if (!normalizedId) {
     throw new Error("projectId is required");
@@ -106,17 +106,17 @@ export function getWorkspaceConfig(projectId: string): WorkspaceConfig {
 function ensureVaultSettingsPath(projectId: string, candidate: string): string {
   if (!candidate) {
     throw new Error(
-      `Workspace '${projectId}' is missing vault.settingsPath in workspaces.json`
+      `Workspace '${projectId}' is missing a vault settings path`
     );
   }
   if (!path.isAbsolute(candidate)) {
     throw new Error(
-      `Workspace '${projectId}' has a non-absolute vault.settingsPath`
+      `Workspace '${projectId}' has a non-absolute vault settings path`
     );
   }
   if (!candidate.endsWith("_global_settings.md")) {
     throw new Error(
-      `Workspace '${projectId}' has an invalid vault.settingsPath (must target _global_settings.md)`
+      `Workspace '${projectId}' has an invalid vault settings path (must target _global_settings.md)`
     );
   }
   return candidate;
@@ -126,13 +126,19 @@ export function getVaultSettingsPath(projectId: string): string {
   const workspace = getWorkspaceConfig(projectId);
   return ensureVaultSettingsPath(
     projectId,
-    workspace.vault?.settingsPath ?? ""
+    workspace.vault?.resolvedSettingsPath ?? ""
   );
 }
 
 export function getVaultRootPath(projectId: string): string {
-  const settingsPath = getVaultSettingsPath(projectId);
-  return path.dirname(settingsPath);
+  const workspace = getWorkspaceConfig(projectId);
+  const rootPath = workspace.vault?.resolvedRootPath ?? "";
+  if (!rootPath) {
+    throw new Error(
+      `Workspace '${projectId}' is missing a resolved vault root path`
+    );
+  }
+  return rootPath;
 }
 
 export function getRepoRootPath(projectId: string): string {

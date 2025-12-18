@@ -3,13 +3,15 @@ import path from "path";
 import { NextResponse } from "next/server";
 import { normalizeWorkspaceEntry } from "@/lib/workspaces/normalizer";
 import {
+  getVaultSettingsPath,
   invalidateWorkspacesCache,
   listWorkspaceConfigs,
 } from "@/lib/workspaces/registry";
 import type {
-  WorkspaceConfig,
+  ResolvedWorkspace,
   WorkspaceConfigLegacy,
 } from "@/lib/workspaces/types";
+import { DEFAULT_COLUMNS } from "@/lib/workspaces/constants";
 
 const WORKSPACES_FILE_PATH = path.join(process.cwd(), "workspaces.json");
 
@@ -17,10 +19,11 @@ type CreateWorkspacePayload = {
   id?: unknown;
   label?: unknown;
   description?: unknown;
-  vault?: { settingsPath?: unknown };
+  vault?: { settingsPath?: unknown; rootPath?: unknown };
   repo?: { rootPath?: unknown };
   settingsPath?: unknown;
   repoPath?: unknown;
+  rootPath?: unknown;
 };
 
 function extractString(value: unknown): string {
@@ -45,16 +48,21 @@ async function readWorkspaces(): Promise<WorkspaceConfigLegacy[]> {
 }
 
 function serializeWorkspaceConfig(
-  workspace: WorkspaceConfig
+  workspace: ResolvedWorkspace
 ): WorkspaceConfigLegacy {
+  const vaultConfig: WorkspaceConfigLegacy["vault"] = {};
+  if (workspace.vault.settingsPath) {
+    vaultConfig.settingsPath = workspace.vault.settingsPath;
+  }
+  if (workspace.vault.rootPath) {
+    (vaultConfig as { rootPath?: string }).rootPath = workspace.vault.rootPath;
+  }
   return {
     id: workspace.id,
     label: workspace.label,
     description: workspace.description,
     projectId: workspace.projectId,
-    vault: {
-      settingsPath: workspace.vault.settingsPath,
-    },
+    vault: vaultConfig,
     repo: {
       rootPath: workspace.repo.rootPath,
     },
@@ -97,6 +105,9 @@ export async function POST(request: Request) {
   const vaultSettingsPath =
     extractString(payload.vault?.settingsPath) ||
     extractString(payload.settingsPath);
+  const vaultRootPath =
+    extractString(payload.vault?.rootPath) || extractString(payload.rootPath);
+  const usesVaultRootPath = Boolean(vaultRootPath);
   const repoRootPath =
     extractString(payload.repo?.rootPath) || extractString(payload.repoPath);
 
@@ -107,9 +118,16 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!vaultSettingsPath) {
+  if (vaultSettingsPath && vaultRootPath) {
     return NextResponse.json(
-      { error: "Le champ vault.settingsPath est obligatoire." },
+      { error: "Ne fournis pas vault.settingsPath et vault.rootPath en même temps." },
+      { status: 400 }
+    );
+  }
+
+  if (!vaultSettingsPath && !vaultRootPath) {
+    return NextResponse.json(
+      { error: "Le champ vault.settingsPath ou vault.rootPath est obligatoire." },
       { status: 400 }
     );
   }
@@ -125,11 +143,13 @@ export async function POST(request: Request) {
     id,
     label: label || undefined,
     description: description || undefined,
-    vault: { settingsPath: vaultSettingsPath },
+    vault: vaultSettingsPath
+      ? { settingsPath: vaultSettingsPath }
+      : { rootPath: vaultRootPath },
     repo: { rootPath: repoRootPath },
   };
 
-  let normalized: WorkspaceConfig;
+  let normalized: ResolvedWorkspace;
   try {
     normalized = normalizeWorkspaceEntry(candidateEntry, {
       sourceLabel: id,
@@ -189,6 +209,27 @@ export async function POST(request: Request) {
     await writeWorkspaces(filteredExisting);
     invalidateWorkspacesCache();
 
+    if (usesVaultRootPath) {
+      let settingsPath: string;
+      try {
+        settingsPath = getVaultSettingsPath(normalized.id);
+      } catch (error) {
+        console.error(
+          `[workspaces] Unable to resolve vault settings path for '${normalized.id}'`,
+          error
+        );
+        return NextResponse.json(
+          { error: "Impossible de résoudre le chemin du vault." },
+          { status: 500 }
+        );
+      }
+      await ensureVaultInitialized({
+        settingsPath,
+        projectId: normalized.projectId ?? normalized.id,
+        projectName: normalized.label ?? normalized.projectId ?? normalized.id,
+      });
+    }
+
     return NextResponse.json(serializeWorkspaceConfig(normalized), {
       status: 201,
     });
@@ -199,4 +240,53 @@ export async function POST(request: Request) {
       { status: 500 }
     );
   }
+}
+
+function buildMinimalGlobalSettingsContent(
+  projectId: string,
+  projectName: string
+): string {
+  const quotedProjectId = JSON.stringify(projectId);
+  const quotedProjectName = JSON.stringify(projectName);
+  const columns = DEFAULT_COLUMNS.map((column) => `  - ${column}`).join("\n");
+  const cardsOrder = DEFAULT_COLUMNS.map(
+    (column) => `  ${column}: []`
+  ).join("\n");
+  return `---
+projectId: ${quotedProjectId}
+projectName: ${quotedProjectName}
+columnsOrder:
+${columns}
+cardsOrder:
+${cardsOrder}
+---
+
+`;
+}
+
+async function ensureVaultInitialized(options: {
+  settingsPath: string;
+  projectId: string;
+  projectName: string;
+}) {
+  const settingsPath = options.settingsPath;
+  if (!settingsPath) {
+    console.warn(
+      `[workspaces] Missing settings path for project '${options.projectId}', skipping initialization.`
+    );
+    return;
+  }
+  try {
+    await fs.access(settingsPath);
+    return;
+  } catch {
+    // continue
+  }
+  const settingsDir = path.dirname(settingsPath);
+  await fs.mkdir(settingsDir, { recursive: true });
+  const content = buildMinimalGlobalSettingsContent(
+    options.projectId,
+    options.projectName
+  );
+  await fs.writeFile(settingsPath, content, "utf-8");
 }

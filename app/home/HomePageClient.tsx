@@ -26,9 +26,10 @@ import { ScrollArea } from "@radix-ui/react-scroll-area";
 import { Copy } from "lucide-react";
 import { HOME_OPEN_BOARD_PICKER_EVENT, HOME_OPEN_WORKSPACE_EVENT } from "@/command/command.home.dialogs";
 import { useCommandCenterStore } from "@/store/command-center.store";
-import type { WorkspaceConfig } from "@/lib/workspaces/types";
+import type { ResolvedWorkspace } from "@/lib/workspaces/types";
+import { PathCombobox, type PathSuggestion } from "@/components/PathCombobox";
 
-type Workspace = WorkspaceConfig;
+type Workspace = ResolvedWorkspace;
 
 const BOARD_LINK_PARAM = "projectId";
 type HomePageClientProps = {
@@ -47,10 +48,16 @@ function resolveWorkspaceLabel(workspace: Workspace): string {
 function resolveWorkspaceDescription(workspace: Workspace): string {
   if (workspace.description) return workspace.description;
   const repo = workspace.repo?.rootPath;
-  const vaultSettings = workspace.vault?.settingsPath;
+  const vaultRoot = workspace.vault?.rootPath ?? workspace.vault?.resolvedRootPath;
+  const vaultSettings =
+    workspace.vault?.settingsPath ?? workspace.vault?.resolvedSettingsPath;
+  if (repo && vaultRoot) {
+    return `${repo} · ${vaultRoot}`;
+  }
   if (repo && vaultSettings) {
     return `${repo} · ${vaultSettings}`;
   }
+  if (vaultRoot) return vaultRoot;
   if (repo) return repo;
   if (vaultSettings) return vaultSettings;
   return "Aucun détail configuré dans workspaces.json";
@@ -63,11 +70,75 @@ function resolveWorkspaceHref(workspace: Workspace): string {
   return `/board?${BOARD_LINK_PARAM}=${param}`;
 }
 
+function deriveDirectoryFromFilePath(filePath?: string): string | null {
+  if (!filePath) return null;
+  const normalized = filePath.replace(/\\/g, "/");
+  const lastSlash = normalized.lastIndexOf("/");
+  if (lastSlash <= 0) {
+    return null;
+  }
+  return normalized.slice(0, lastSlash);
+}
+
+function buildPathSuggestions(workspaces: Workspace[]): {
+  repoSuggestions: PathSuggestion[];
+  vaultSuggestions: PathSuggestion[];
+} {
+  const repoMap = new Map<string, PathSuggestion>();
+  const vaultMap = new Map<string, PathSuggestion>();
+
+  for (const workspace of workspaces) {
+    const sourceLabel = resolveWorkspaceLabel(workspace);
+    const repoRoot = workspace.repo?.rootPath ?? "";
+    if (repoRoot && !repoMap.has(repoRoot)) {
+      repoMap.set(repoRoot, {
+        value: repoRoot,
+        label: sourceLabel,
+        tag: "repo.rootPath",
+      });
+    }
+
+    const explicitVaultRoot = workspace.vault?.rootPath ?? "";
+    if (explicitVaultRoot && !vaultMap.has(explicitVaultRoot)) {
+      vaultMap.set(explicitVaultRoot, {
+        value: explicitVaultRoot,
+        label: sourceLabel,
+        tag: "vault.rootPath",
+      });
+    }
+
+    const resolvedVaultRoot = workspace.vault?.resolvedRootPath ?? "";
+    if (resolvedVaultRoot && !vaultMap.has(resolvedVaultRoot)) {
+      vaultMap.set(resolvedVaultRoot, {
+        value: resolvedVaultRoot,
+        label: sourceLabel,
+        tag: "vault.rootPath",
+      });
+    }
+
+    const settingsPath =
+      workspace.vault?.settingsPath ?? workspace.vault?.resolvedSettingsPath ?? "";
+    const derivedRoot = deriveDirectoryFromFilePath(settingsPath);
+    if (derivedRoot && !vaultMap.has(derivedRoot)) {
+      vaultMap.set(derivedRoot, {
+        value: derivedRoot,
+        label: sourceLabel,
+        tag: "vault.settingsPath",
+      });
+    }
+  }
+
+  return {
+    repoSuggestions: Array.from(repoMap.values()),
+    vaultSuggestions: Array.from(vaultMap.values()),
+  };
+}
+
 const hasIncompleteRepo = (workspace: Workspace): boolean =>
   !workspace.repo?.rootPath;
 
 const hasIncompleteVault = (workspace: Workspace): boolean =>
-  !workspace.vault?.settingsPath;
+  !workspace.vault?.resolvedSettingsPath;
 
 export default function HomePageClient({ workspaces }: HomePageClientProps) {
   const setHomeScope = useCommandCenterStore((state) => state.setHomeScope);
@@ -168,7 +239,7 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
                                       ? "repo.rootPath"
                                       : null,
                                     hasIncompleteVault(workspace)
-                                      ? "vault.settingsPath"
+                                      ? "vault.settingsPath/rootPath"
                                       : null,
                                   ]
                                     .filter(Boolean)
@@ -233,7 +304,7 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
               </CardHeader>
               <Separator className="bg-slate-200 dark:bg-slate-800" />
               <CardContent className="pt-4">
-                <NewWorkspaceForm />
+                <NewWorkspaceForm workspaces={workspaces} />
               </CardContent>
             </Card>
           </section>
@@ -242,7 +313,11 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
       </main>
       <CommandBubble />
       <BoardPickerDialog open={isBoardPickerOpen} onOpenChange={setIsBoardPickerOpen} boards={boards} />
-      <NewWorkspaceDialog open={isWorkspaceDialogOpen} onOpenChange={setIsWorkspaceDialogOpen} />
+      <NewWorkspaceDialog
+        open={isWorkspaceDialogOpen}
+        onOpenChange={setIsWorkspaceDialogOpen}
+        workspaces={boards}
+      />
     </div>
   );
 }
@@ -267,11 +342,16 @@ function Header() {
   );
 }
 
-function NewWorkspaceForm() {
+type NewWorkspaceFormProps = {
+  workspaces: Workspace[];
+};
+
+function NewWorkspaceForm({ workspaces }: NewWorkspaceFormProps) {
   const [id, setId] = React.useState("therese-v3");
   const [label, setLabel] = React.useState("Mon projet exemple");
-  const [settingsPath, setSettingsPath] = React.useState(
-    "/home/timogo/Documents/obsiflow-vaults/therese-gaultier.com-v3/_global_settings.md"
+  const [settingsPath, setSettingsPath] = React.useState("");
+  const [vaultRootPath, setVaultRootPath] = React.useState(
+    "/home/timogo/Documents/obsiflow-vaults/therese-gaultier.com-v3"
   );
   const [repoRootPath, setRepoRootPath] = React.useState(
     "/home/timogo/Documents/projects/therese-gaultier.com-v3"
@@ -281,6 +361,12 @@ function NewWorkspaceForm() {
   const [success, setSuccess] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const { repoSuggestions, vaultSuggestions } = React.useMemo(
+    () => buildPathSuggestions(workspaces),
+    [workspaces]
+  );
+  const vaultPathId = React.useId();
+  const repoPathId = React.useId();
 
   const handleCopy = () => {
     navigator.clipboard.writeText(snippet);
@@ -297,16 +383,24 @@ function NewWorkspaceForm() {
 
     const trimmedId = id.trim();
     const trimmedSettingsPath = settingsPath.trim();
+    const trimmedVaultRootPath = vaultRootPath.trim();
     const trimmedRepoRootPath = repoRootPath.trim();
     const trimmedLabel = label.trim();
+    const hasSettingsPath = trimmedSettingsPath.length > 0;
+    const hasVaultRoot = trimmedVaultRootPath.length > 0;
 
     if (!trimmedId) {
       setError("id / projectId est obligatoire.");
       setIsSubmitting(false);
       return;
     }
-    if (!trimmedSettingsPath) {
-      setError("vault.settingsPath est obligatoire.");
+    if (hasSettingsPath && hasVaultRoot) {
+      setError("Ne remplis pas vault.settingsPath et vault.rootPath en même temps.");
+      setIsSubmitting(false);
+      return;
+    }
+    if (!hasSettingsPath && !hasVaultRoot) {
+      setError("Déclare soit vault.rootPath, soit vault.settingsPath.");
       setIsSubmitting(false);
       return;
     }
@@ -318,7 +412,9 @@ function NewWorkspaceForm() {
 
     const payload: Record<string, unknown> = {
       id: trimmedId,
-      vault: { settingsPath: trimmedSettingsPath },
+      vault: hasSettingsPath
+        ? { settingsPath: trimmedSettingsPath }
+        : { rootPath: trimmedVaultRootPath },
       repo: { rootPath: trimmedRepoRootPath },
     };
     if (trimmedLabel) {
@@ -362,6 +458,7 @@ function NewWorkspaceForm() {
       setId("");
       setLabel("");
       setSettingsPath("");
+      setVaultRootPath("");
       setRepoRootPath("");
     } catch (networkError) {
       console.error("[NewWorkspaceForm] Impossible de créer le workspace", networkError);
@@ -414,17 +511,17 @@ function NewWorkspaceForm() {
 
           <div className="space-y-1.5">
             <Label className="text-xs text-slate-700 dark:text-slate-200">
-              repo.rootPath
+              Dossier racine du dépôt
             </Label>
-            <Input
+            <PathCombobox
+              inputId={repoPathId}
               value={repoRootPath}
-              onChange={(e) => setRepoRootPath(e.target.value)}
-              className="h-9 border-slate-200 bg-white/80 text-sm text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100"
+              onChange={setRepoRootPath}
               placeholder="/chemin/vers/mon/repo"
+              suggestions={repoSuggestions}
             />
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Chemin absolu vers la racine du repo (utilisé pour les context-files,
-              navigateurs de fichiers, etc.).
+              Chemin absolu vers ton dépôt (un dossier Git est recommandé pour toutes les features liées au code).
             </p>
           </div>
         </div>
@@ -433,10 +530,34 @@ function NewWorkspaceForm() {
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
             Côté vault
           </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Renseigne <strong className="font-semibold">un seul</strong> champ : <code className="text-[11px]">vault.rootPath</code> (recommandé){" "}
+            ou <code className="text-[11px]">vault.settingsPath</code> (legacy).
+          </p>
 
           <div className="space-y-1.5">
             <Label className="text-xs text-slate-700 dark:text-slate-200">
-              vault.settingsPath
+              Dossier racine du vault
+            </Label>
+            <PathCombobox
+              inputId={vaultPathId}
+              value={vaultRootPath}
+              onChange={setVaultRootPath}
+              placeholder="/chemin/vers/mon/vault"
+              suggestions={vaultSuggestions}
+            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Contient (ou contiendra) <code className="text-[11px]">_global_settings.md</code> et les colonnes racine du projet.
+            </p>
+          </div>
+
+          <p className="text-center text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+            — ou —
+          </p>
+
+          <div className="space-y-1.5">
+            <Label className="text-xs text-slate-700 dark:text-slate-200">
+              vault.settingsPath (legacy)
             </Label>
             <Input
               value={settingsPath}
@@ -446,14 +567,12 @@ function NewWorkspaceForm() {
             />
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               Chemin absolu vers{" "}
-              <code className="text-[11px]">_global_settings.md</code> dans ton
-              vault Obsidian.
+              <code className="text-[11px]">_global_settings.md</code> si tu utilises la configuration historique.
             </p>
           </div>
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Obsiflow lit le reste de la config (projectRoot, colonnes, etc.)
-            directement dans ce fichier.
+            Obsiflow lit le reste de la config (projectRoot, colonnes, etc.) directement dans ce fichier.
           </p>
         </div>
       </div>
@@ -553,7 +672,7 @@ function BoardPickerDialog({ open, onOpenChange, boards }: BoardPickerDialogProp
               const href = resolveWorkspaceHref(workspace);
               const incompleteFields = [
                 hasIncompleteRepo(workspace) ? "repo.rootPath" : null,
-                hasIncompleteVault(workspace) ? "vault.settingsPath" : null,
+                hasIncompleteVault(workspace) ? "vault.settingsPath/rootPath" : null,
               ].filter(Boolean);
               return (
                 <a
@@ -581,9 +700,14 @@ function BoardPickerDialog({ open, onOpenChange, boards }: BoardPickerDialogProp
 type NewWorkspaceDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  workspaces: Workspace[];
 };
 
-function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogProps) {
+function NewWorkspaceDialog({
+  open,
+  onOpenChange,
+  workspaces,
+}: NewWorkspaceDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
@@ -591,7 +715,7 @@ function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogProps) {
           <DialogTitle>Créer un board</DialogTitle>
           <DialogDescription>Ajoute un workspace et visualise immédiatement le JSON enregistré.</DialogDescription>
         </DialogHeader>
-        <NewWorkspaceForm />
+        <NewWorkspaceForm workspaces={workspaces} />
       </DialogContent>
     </Dialog>
   );

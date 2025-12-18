@@ -3,6 +3,7 @@ import path from "path";
 import matter from "gray-matter";
 import { BoardDTO, BoardColumnId, CardId, InvalidCard } from "./types";
 import { getVaultRootPath } from "@/lib/workspaces/registry";
+import { DEFAULT_COLUMNS } from "@/lib/workspaces/constants";
 
 interface GlobalSettings {
   projectId: string;
@@ -150,7 +151,9 @@ export async function getBoardFromFs(projectId: string): Promise<BoardDTO> {
   };
 
   for (const columnId of settings.columnsOrder) {
-    const isCoreColumn = ["todo", "doing", "done"].includes(columnId);
+    const isCoreColumn = DEFAULT_COLUMNS.includes(
+      columnId as (typeof DEFAULT_COLUMNS)[number]
+    );
     const columnDir = isCoreColumn
       ? path.join(projectPath, columnId)
       : path.join(projectPath, "_extras", columnId);

@@ -1,5 +1,11 @@
 export type WorkspaceVaultConfig = {
-  settingsPath: string;
+  settingsPath?: string;
+  rootPath?: string;
+};
+
+export type ResolvedWorkspaceVaultConfig = WorkspaceVaultConfig & {
+  resolvedSettingsPath: string;
+  resolvedRootPath: string;
 };
 
 export type WorkspaceRepoConfig = {
@@ -7,8 +13,10 @@ export type WorkspaceRepoConfig = {
 };
 
 export type WorkspaceConfigIssue =
-  | "missingVaultSettingsPath"
+  | "missingVaultLocation"
+  | "conflictingVaultPaths"
   | "invalidVaultSettingsPath"
+  | "invalidVaultRootPath"
   | "missingRepoRootPath"
   | "invalidRepoRootPath";
 
@@ -21,6 +29,10 @@ export type WorkspaceConfig = {
   isIncomplete?: boolean;
   vault: WorkspaceVaultConfig;
   repo: WorkspaceRepoConfig;
+};
+
+export type ResolvedWorkspace = Omit<WorkspaceConfig, "vault"> & {
+  vault: ResolvedWorkspaceVaultConfig;
 };
 
 export type WorkspaceConfigLegacy = Partial<WorkspaceConfig> & {

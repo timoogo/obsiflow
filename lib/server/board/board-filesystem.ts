@@ -1,15 +1,19 @@
 import type { Dirent } from "fs";
 import fs from "fs/promises";
 import path from "path";
+import {
+  DEFAULT_COLUMNS as BASE_DEFAULT_COLUMNS,
+  GLOBAL_SETTINGS_FILENAME,
+} from "../../workspaces/constants";
 
 export const ISOLATED_BOARD_NAME_REGEX = /^[a-zA-Z0-9_-]+$/;
 export const BRANCH_ROOT_DIR = "branches";
 export const BRANCH_BOARD_DIR = "branch";
 export const ISOLATED_DIR = "isolated";
-export const DEFAULT_COLUMNS = ["todo", "doing", "done"] as const;
+export const DEFAULT_COLUMNS = BASE_DEFAULT_COLUMNS;
 const COLUMN_SETTINGS_FILE = "_column_settings.md";
 const BRANCH_SETTINGS_FILE = "_branch_settings.md";
-const GLOBAL_SETTINGS_FILE = "_global_settings.md";
+const GLOBAL_SETTINGS_FILE = GLOBAL_SETTINGS_FILENAME;
 
 export type BoardKind = "branch" | "isolated";
 

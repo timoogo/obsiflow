@@ -21,10 +21,11 @@ import {
 import type { BoardDTO } from "@/lib/vault/types";
 import {
   getRepoRootPath,
+  getVaultRootPath,
   getVaultSettingsPath,
   listWorkspaceConfigs,
 } from "@/lib/workspaces/registry";
-import type { WorkspaceConfig } from "@/lib/workspaces/types";
+import type { ResolvedWorkspace } from "@/lib/workspaces/types";
 
 export function resolveDefaultProjectId(): string {
   const workspace = listWorkspaceConfigs()[0];
@@ -70,10 +71,10 @@ export async function getProjectSettings(projectId: string) {
   const projectRoot = path.resolve(settingsDir, projectRootSetting);
 
   const projectLabel =
-    (frontmatter.projectLabel as string | undefined) ??
-    (frontmatter.projectName as string | undefined) ??
-    workspace.name ??
-    projectId;
+  (frontmatter.projectLabel as string | undefined) ??
+  (frontmatter.projectName as string | undefined) ??
+  projectId;
+
 
   const defaultBranch = String(frontmatter.defaultBranch ?? "main");
   return {
@@ -383,9 +384,14 @@ function findWorkspaceForBoard(boardPath: string) {
   const normalizedBoardPath = path.resolve(boardPath);
 
   for (const entry of listWorkspaceConfigs()) {
-    const settingsPath = entry.vault?.settingsPath;
-    if (!settingsPath) continue;
-    const workspaceRoot = path.resolve(path.dirname(settingsPath));
+    const candidateId = entry.id ?? entry.projectId ?? entry.label;
+    if (!candidateId) continue;
+    let workspaceRoot: string;
+    try {
+      workspaceRoot = getVaultRootPath(candidateId);
+    } catch {
+      continue;
+    }
     if (isPathInside(workspaceRoot, normalizedBoardPath)) {
       return { entry, workspaceRoot };
     }
@@ -396,7 +402,7 @@ function findWorkspaceForBoard(boardPath: string) {
   );
 }
 
-function resolveWorkspaceProjectId(entry: WorkspaceConfig) {
+function resolveWorkspaceProjectId(entry: ResolvedWorkspace) {
   const projectId = entry.id ?? entry.projectId;
   if (!projectId) {
     throw new Error(`Workspace entry is missing an id`);
@@ -404,7 +410,7 @@ function resolveWorkspaceProjectId(entry: WorkspaceConfig) {
   return projectId;
 }
 
-function resolveWorkspaceName(entry: WorkspaceConfig, fallback: string) {
+function resolveWorkspaceName(entry: ResolvedWorkspace, fallback: string) {
   return entry.label ?? fallback;
 }
 

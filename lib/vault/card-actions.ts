@@ -4,6 +4,7 @@ import matter from "gray-matter";
 import { getCardTemplate, getAddonTemplate } from "./templates";
 import crypto from "crypto";
 import { getVaultRootPath } from "@/lib/workspaces/registry";
+import { DEFAULT_COLUMNS } from "@/lib/workspaces/constants";
 
 // Helper to get project base path
 export function getProjectAbsPath(projectId: string): string {
@@ -122,7 +123,9 @@ export async function moveCardFile(
   const branchRootRelative = branchRootSegments.join(path.sep); // sans la colonne
   // ex: "branches/feat__harmonisation-site-v1/isolated/default"
 
-  const isCoreColumn = ["todo", "doing", "done"].includes(targetColumnId);
+  const isCoreColumn = DEFAULT_COLUMNS.includes(
+    targetColumnId as (typeof DEFAULT_COLUMNS)[number]
+  );
   const targetColumnDirName = isCoreColumn
     ? targetColumnId
     : path.join("_extras", targetColumnId);
@@ -213,7 +216,9 @@ export async function createCard(
   // Resolve column directory path
   let columnAbsPath = options?.columnAbsolutePath;
   if (!columnAbsPath) {
-    const isCoreColumn = ["todo", "doing", "done"].includes(columnId);
+    const isCoreColumn = DEFAULT_COLUMNS.includes(
+      columnId as (typeof DEFAULT_COLUMNS)[number]
+    );
     const columnDirRelative = isCoreColumn
       ? columnId
       : path.join("_extras", columnId);

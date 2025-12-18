@@ -1,9 +1,12 @@
+import fs from "fs";
 import path from "path";
 import type {
-  WorkspaceConfig,
+  ResolvedWorkspace,
   WorkspaceConfigIssue,
   WorkspaceConfigLegacy,
+  WorkspaceVaultConfig,
 } from "./types";
+import { GLOBAL_SETTINGS_FILENAME } from "./constants";
 
 type NormalizeOptions = {
   sourceLabel?: string;
@@ -24,16 +27,28 @@ function normalizeAbsolutePath(rawPath: string): string {
 }
 
 function normalizeVaultSettingsPath(
-  rawPath: string | undefined,
+  rawPath: string,
   issues: WorkspaceConfigIssue[]
 ): string {
-  if (!rawPath) {
-    issues.push("missingVaultSettingsPath");
-    return "";
-  }
   const absolute = normalizeAbsolutePath(rawPath);
-  if (!absolute.endsWith("_global_settings.md")) {
+  if (!absolute.endsWith(GLOBAL_SETTINGS_FILENAME)) {
     issues.push("invalidVaultSettingsPath");
+  }
+  return absolute;
+}
+
+function normalizeVaultRootPath(
+  rawPath: string,
+  issues: WorkspaceConfigIssue[]
+): string {
+  const absolute = normalizeAbsolutePath(rawPath);
+  try {
+    const stats = fs.statSync(absolute);
+    if (!stats.isDirectory()) {
+      issues.push("invalidVaultRootPath");
+    }
+  } catch {
+    issues.push("invalidVaultRootPath");
   }
   return absolute;
 }
@@ -53,7 +68,7 @@ function normalizeRepoRootPath(
 export function normalizeWorkspaceEntry(
   entry: WorkspaceConfigLegacy,
   options?: NormalizeOptions
-): WorkspaceConfig {
+): ResolvedWorkspace {
   if (!entry || typeof entry !== "object") {
     throw new Error(
       `Invalid workspace entry${
@@ -77,10 +92,38 @@ export function normalizeWorkspaceEntry(
   }
 
   const issues: WorkspaceConfigIssue[] = [];
-  const vaultSettingsPath = normalizeVaultSettingsPath(
-    coerceString(entry.vault?.settingsPath) ?? coerceString(entry.settingsPath),
-    issues
-  );
+  const vaultSettingsPathInput =
+    coerceString(entry.vault?.settingsPath) ?? coerceString(entry.settingsPath);
+  const vaultRootPathInput = coerceString(entry.vault?.rootPath);
+  const hasSettingsPath = Boolean(vaultSettingsPathInput);
+  const hasRootPath = Boolean(vaultRootPathInput);
+
+  if (hasSettingsPath && hasRootPath) {
+    issues.push("conflictingVaultPaths");
+  }
+  if (!hasSettingsPath && !hasRootPath) {
+    issues.push("missingVaultLocation");
+  }
+
+  let resolvedSettingsPath = "";
+  let resolvedRootPath = "";
+
+  if (hasSettingsPath && vaultSettingsPathInput) {
+    resolvedSettingsPath = normalizeVaultSettingsPath(
+      vaultSettingsPathInput,
+      issues
+    );
+    resolvedRootPath = path.dirname(resolvedSettingsPath);
+  } else if (hasRootPath && vaultRootPathInput) {
+    const normalizedRootPath = normalizeVaultRootPath(
+      vaultRootPathInput,
+      issues
+    );
+    resolvedRootPath = normalizedRootPath;
+    resolvedSettingsPath = normalizedRootPath
+      ? path.join(normalizedRootPath, GLOBAL_SETTINGS_FILENAME)
+      : "";
+  }
   const repoRootPath = normalizeRepoRootPath(
     coerceString(entry.repo?.rootPath) ??
       coerceString(entry.repoPath) ??
@@ -88,7 +131,12 @@ export function normalizeWorkspaceEntry(
     issues
   );
 
-  const normalized: WorkspaceConfig = {
+  const normalizedVault: WorkspaceVaultConfig = {
+    settingsPath: hasSettingsPath ? resolvedSettingsPath : undefined,
+    rootPath: hasRootPath ? resolvedRootPath : undefined,
+  };
+
+  const resolved: ResolvedWorkspace = {
     id,
     label:
       coerceString(entry.label) ??
@@ -97,14 +145,18 @@ export function normalizeWorkspaceEntry(
       id,
     description: coerceString(entry.description),
     projectId: coerceString(entry.projectId),
-    vault: { settingsPath: vaultSettingsPath },
+    vault: {
+      ...normalizedVault,
+      resolvedSettingsPath,
+      resolvedRootPath,
+    },
     repo: { rootPath: repoRootPath },
   };
 
   if (issues.length > 0) {
-    normalized.issues = issues;
-    normalized.isIncomplete = true;
+    resolved.issues = issues;
+    resolved.isIncomplete = true;
   }
 
-  return normalized;
+  return resolved;
 }

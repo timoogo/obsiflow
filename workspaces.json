@@ -10,13 +10,33 @@
     }
   },
   {
-    "id": "test2",
-    "label": "Mon projet exemple",
+    "id": "fixture-vault-minimal",
+    "label": "Obsiflow Fixture – Minimal",
     "vault": {
-      "settingsPath": "/home/timogo/Documents/obsiflow-vaults/test2/_global_settings.md"
+      "settingsPath": "/home/timogo/Documents/obsiflow-vaults/fixtures/vault-minimal/_global_settings.md"
     },
     "repo": {
-      "rootPath": "/home/timogo/Documents/projects/obsiflow"
+      "rootPath": "/home/timogo/Documents/obsiflow-vaults/fixtures/vault-minimal/repo"
+    }
+  },
+  {
+    "id": "fixture-vault-medium",
+    "label": "Obsiflow Fixture – Medium",
+    "vault": {
+      "settingsPath": "/home/timogo/Documents/obsiflow-vaults/fixtures/vault-medium/_global_settings.md"
+    },
+    "repo": {
+      "rootPath": "/home/timogo/Documents/obsiflow-vaults/fixtures/vault-medium/repo"
+    }
+  },
+  {
+    "id": "fixture-vault-edge-cases",
+    "label": "Obsiflow Fixture – Edge cases",
+    "vault": {
+      "settingsPath": "/home/timogo/Documents/obsiflow-vaults/fixtures/vault-edge-cases/_global_settings.md"
+    },
+    "repo": {
+      "rootPath": "/home/timogo/Documents/obsiflow-vaults/fixtures/vault-edge-cases/repo"
     }
   }
 ]
