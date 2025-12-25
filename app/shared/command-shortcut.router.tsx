@@ -16,6 +16,7 @@ import {
 } from "./command-focus.controller";
 import { logToExternal } from "@/lib/logging/external-logger";
 import { useCommandCenterStore } from "@/store/command-center.store";
+import { openCardFromCommand } from "@/command/command.board.helpers";
 
 export type CommandShortcutAction =
   | "delete-current"
@@ -199,6 +200,28 @@ function matchesScopeTarget(scopeId: string, target: EventTarget | null) {
   }
   const owner = target.closest(`[data-command-scope="${scopeId}"]`);
   return Boolean(owner);
+}
+
+function isArrowKey(event: KeyboardEvent) {
+  return (
+    event.key === ARROWS.LEFT ||
+    event.key === ARROWS.RIGHT ||
+    event.key === ARROWS.UP ||
+    event.key === ARROWS.DOWN
+  );
+}
+
+function shouldBypassScopeTarget(scopeId: string, event: KeyboardEvent) {
+  if (scopeId !== "board-cards") {
+    return false;
+  }
+  if (!isArrowKey(event) && event.key !== "Enter") {
+    return false;
+  }
+  if (isEditingContext(event)) {
+    return false;
+  }
+  return true;
 }
 
 function describeDomNode(input: EventTarget | Element | null | undefined) {
@@ -535,7 +558,39 @@ export function CommandShortcutRouterProvider({
         flushLog();
         return;
       }
-      if (!matchesScopeTarget(scopeId, event.target)) {
+      if (
+        scopeId === "board-cards" &&
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !isPrimaryModifier(event)
+      ) {
+        const commandState = useCommandCenterStore.getState();
+        if (commandState.isOpen) {
+          debugInfo.reason = "command-center-open";
+          flushLog();
+          return;
+        }
+        if (isEditingContext(event)) {
+          debugInfo.reason = "enter-target-text-input";
+          flushLog();
+          return;
+        }
+        if (!activeParticipantId) {
+          debugInfo.reason = "enter-missing-participant";
+          flushLog();
+          return;
+        }
+        console.log("[Board] open via Enter", { cardId: activeParticipantId });
+        openCardFromCommand(activeParticipantId, { autoFocus: true });
+        debugInfo.action = "board:open-card";
+        debugInfo.executed = "yes";
+        flushLog();
+        stopEvent(event);
+        return;
+      }
+      const allowOutOfScope = shouldBypassScopeTarget(scopeId, event);
+      if (!matchesScopeTarget(scopeId, event.target) && !allowOutOfScope) {
         debugInfo.reason = "target-outside-scope";
         flushLog();
         return;

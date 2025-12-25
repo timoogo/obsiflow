@@ -129,14 +129,20 @@ function CommandCenter() {
     (action: CommandAction) => {
       const result = action.run(executionContext);
       const actionPromise = Promise.resolve(result);
+      if (action.kind === "create" && action.autoClose !== false) {
+        close();
+      }
 
       actionPromise
-        .then(() => {
+        .then((resolved) => {
           logToExternal(
             "COMMAND",
             "INFO",
             `Action ${action.id} executed successfully`
           );
+          if (action.autoClose !== false && action.kind !== "create") {
+            close();
+          }
         })
         .catch((error) => {
           console.error(
@@ -150,15 +156,10 @@ function CommandCenter() {
             "WARN",
             `Action ${action.id} failed: ${message}`
           );
+          if (action.autoClose !== false && action.kind !== "create") {
+            close();
+          }
         });
-
-      if (action.autoClose === false) {
-        return;
-      }
-
-      actionPromise.finally(() => {
-        close();
-      });
     },
     [close, executionContext],
   );

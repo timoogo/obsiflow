@@ -2,7 +2,10 @@
 
 import { useCommandCenterStore } from "@/store/command-center.store";
 
-function openCardFromCommand(cardId: string): void {
+function openCardFromCommand(
+  cardId: string,
+  options?: { autoFocus?: boolean }
+): void {
   const {
     currentProjectId,
     currentBoardId,
@@ -37,6 +40,7 @@ function openCardFromCommand(cardId: string): void {
         cardId,
         projectId: currentProjectId,
         boardId: currentBoardId,
+        autoFocus: Boolean(options?.autoFocus),
       },
     }),
   );

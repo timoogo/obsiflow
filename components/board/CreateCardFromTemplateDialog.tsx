@@ -198,8 +198,8 @@ export function CreateCardFromTemplateDialog({
         templateId: selectedTemplate.id,
         variables,
       });
-      onOpenChange(false);
       onCardCreated?.(result);
+      onOpenChange(false);
     } catch (submitError) {
       const message =
         submitError instanceof Error

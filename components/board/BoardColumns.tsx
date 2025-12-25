@@ -123,6 +123,7 @@ function BoardCard({
             isActive ? "border-primary ring-2 ring-primary/40" : "hover:border-primary"
           }`}
           tabIndex={isActive ? 0 : -1}
+          data-card-id={card.id}
           onDoubleClick={() => {
             handleCommandFocus();
             onCardFocus?.(card, currentColumnId);

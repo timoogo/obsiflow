@@ -310,7 +310,16 @@ const useCommandCenterStore = create<CommandCenterState>((set, get) => ({
     });
     try {
       const result = action.run(executionContext);
-      Promise.resolve(result).catch((error) => {
+      if (action.kind === "create" && action.autoClose !== false) {
+        get().close();
+      }
+      Promise.resolve(result)
+        .then((resolved) => {
+          if (action.autoClose !== false && action.kind !== "create") {
+            get().close();
+          }
+        })
+        .catch((error) => {
         const message =
           error instanceof Error ? error.message : "Unknown failure";
         console.error(`[CommandCenterStore] action ${actionId} failed`, error);
@@ -319,6 +328,9 @@ const useCommandCenterStore = create<CommandCenterState>((set, get) => ({
           "ERROR",
           `executeCommandById: action ${actionId} failed: ${message}`
         );
+        if (action.autoClose !== false && action.kind !== "create") {
+          get().close();
+        }
       });
       return true;
     } catch (error) {

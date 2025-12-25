@@ -5,6 +5,7 @@ import { getCardTemplate, getAddonTemplate } from "./templates";
 import crypto from "crypto";
 import { getVaultRootPath } from "@/lib/workspaces/registry";
 import { DEFAULT_COLUMNS } from "@/lib/workspaces/constants";
+import { getCardIdFromPath } from "@/lib/vault/card-id";
 
 // Helper to get project base path
 export function getProjectAbsPath(projectId: string): string {
@@ -242,13 +243,14 @@ export async function createCard(
   
   const finalContent = content ?? templateBody; // Use provided content, else template body
 
-  // Generate sys fields
+  // Generate sys fields and canonical card id from the file name.
   updateSysFields(initialData, columnId);
-  initialData._sys.id = crypto.randomUUID(); // Explicitly set for new card
+  const shortId = crypto.randomUUID().substring(0, 8);
+  const cardId = `${type}-${shortId}`;
+  initialData._sys.id = cardId;
 
   // Generate file name: <type>-<shortid>.md
-  const shortId = initialData._sys.id.substring(0, 8);
-  const fileName = `${type}-${shortId}.md`;
+  const fileName = `${cardId}.md`;
   const newCardAbsPath = path.join(columnAbsPath, fileName);
 
   // Write the new card file
@@ -258,7 +260,7 @@ export async function createCard(
   const relativePath = path.relative(projectAbsPath, newCardAbsPath);
 
   return {
-    cardId: initialData._sys.id,
+    cardId: getCardIdFromPath(relativePath) ?? cardId,
     path: relativePath,
     columnId,
   };

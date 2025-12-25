@@ -1,4 +1,8 @@
-import type { CommandAction, SearchableCard } from "@/command/command.types";
+import type {
+  CommandAction,
+  CommandActionResult,
+  SearchableCard,
+} from "@/command/command.types";
 import { useCommandCenterStore } from "@/store/command-center.store";
 import type { BoardWithContext } from "@/lib/server/board/types";
 import {
@@ -36,13 +40,88 @@ function selectDefaultColumnId(board: BoardWithContext): string | null {
   );
 }
 
-function dispatchCreateCardDialog(columnId?: string | null) {
+function dispatchCreateCardDialog(
+  columnId?: string | null,
+  options?: { source?: "command" | "context"; requestId?: string }
+) {
   if (typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent("obsiflow:create-card-request", {
-      detail: { columnId },
+      detail: { columnId, source: options?.source, requestId: options?.requestId },
     })
   );
+}
+
+function generateRequestId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return Math.random().toString(36).slice(2, 10);
+}
+
+function waitForCreateCardResult(
+  requestId: string
+): Promise<CommandActionResult | null> {
+  if (typeof window === "undefined") {
+    return Promise.resolve(null);
+  }
+
+  return new Promise((resolve) => {
+    const handleResolved = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        requestId?: string;
+        cardId?: string;
+        fsPath?: string;
+        boardPath?: string;
+      }>).detail;
+      if (!detail || detail.requestId !== requestId) {
+        return;
+      }
+      cleanup();
+      if (detail.cardId && detail.fsPath && detail.boardPath) {
+        resolve({
+          kind: "card",
+          cardId: detail.cardId,
+          fsPath: detail.fsPath,
+          boardPath: detail.boardPath,
+        });
+        return;
+      }
+      resolve(null);
+    };
+
+    const handleCancelled = (event: Event) => {
+      const detail = (event as CustomEvent<{ requestId?: string }>).detail;
+      if (!detail || detail.requestId !== requestId) {
+        return;
+      }
+      cleanup();
+      resolve(null);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener(
+        "obsiflow:command-create-card-resolved",
+        handleResolved
+      );
+      window.removeEventListener(
+        "obsiflow:command-create-card-cancelled",
+        handleCancelled
+      );
+    };
+
+    window.addEventListener(
+      "obsiflow:command-create-card-resolved",
+      handleResolved
+    );
+    window.addEventListener(
+      "obsiflow:command-create-card-cancelled",
+      handleCancelled
+    );
+  });
 }
 
 function resolveColumnLabel(column: BoardWithContext["columns"][string] | undefined) {
@@ -147,7 +226,7 @@ const boardActions: CommandAction[] = [
           "WARN",
           "create_card sans project ou board actif"
         );
-        return;
+        return null;
       }
       try {
         logToExternal(
@@ -168,9 +247,14 @@ const boardActions: CommandAction[] = [
             "WARN",
             "create_card impossible: aucun columnId"
           );
-          return;
+          return null;
         }
-        dispatchCreateCardDialog(columnId);
+        const requestId = generateRequestId();
+        dispatchCreateCardDialog(columnId, {
+          source: "command",
+          requestId,
+        });
+        return await waitForCreateCardResult(requestId);
       } catch (error) {
         console.error("[CommandCenter] create_card failed", error);
         const message =
@@ -180,6 +264,7 @@ const boardActions: CommandAction[] = [
           "ERROR",
           `create_card failed: ${message}`
         );
+        return null;
       }
     },
   },

@@ -68,11 +68,11 @@ function validateCardData(data: any): { isValid: boolean; errors: string[] } {
 }
 
 /**
- * Extracts the card ID (short UUID) from its filename.
+ * Extracts the card ID from its filename.
  */
 function getCardIdFromFileName(fileName: string): CardId | null {
-  const match = fileName.match(/^(?:[a-z]+)-([a-z0-9]+)\.md$/);
-  return match ? match[1] : null;
+  const baseName = path.basename(fileName, path.extname(fileName));
+  return baseName || null;
 }
 
 /**

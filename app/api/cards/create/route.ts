@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { descriptorFromPayload } from "@/lib/obsiflow/board.identity";
 import { createCardInColumn } from "@/lib/obsiflow/board.service";
+import { getCardIdFromPath } from "@/lib/vault/card-id";
 
 type TemplateCreatePayload = {
   templateId: string;
@@ -63,9 +64,18 @@ export async function POST(request: Request) {
         metadata,
       });
     }
+    const expectedCardId = getCardIdFromPath(created.path);
+    const cardId = expectedCardId ?? created.cardId;
+    if (expectedCardId && expectedCardId !== created.cardId) {
+      console.warn("[CreateCard] cardId mismatch", {
+        returned: created.cardId,
+        expected: expectedCardId,
+        path: created.path,
+      });
+    }
     return NextResponse.json({
       success: true,
-      cardId: created.cardId,
+      cardId,
       columnId: created.columnId,
       path: created.path,
     });

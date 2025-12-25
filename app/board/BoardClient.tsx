@@ -31,6 +31,7 @@ export default function BoardPageClient({
   branches,
 }: BoardPageClientProps) {
   const [requestedCardId, setRequestedCardId] = useState<string | null>(null);
+  const [requestedCardAutoFocus, setRequestedCardAutoFocus] = useState(false);
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -76,6 +77,7 @@ export default function BoardPageClient({
 
   useEffect(() => {
     setRequestedCardId(deriveCardIdFromParams());
+    setRequestedCardAutoFocus(false);
   }, [deriveCardIdFromParams]);
 
   useEffect(() => {
@@ -85,6 +87,7 @@ export default function BoardPageClient({
           cardId?: string;
           projectId?: string;
           boardId?: string;
+          autoFocus?: boolean;
         }>
       ).detail;
       if (!detail) return;
@@ -96,6 +99,7 @@ export default function BoardPageClient({
         return;
       }
       setRequestedCardId(detail.cardId ?? null);
+      setRequestedCardAutoFocus(Boolean(detail.autoFocus));
     };
     window.addEventListener("obsiflow:command-card-request", handler);
     return () => {
@@ -152,7 +156,11 @@ export default function BoardPageClient({
         {/* plus tard : searchbar / actions à droite */}
       </header>
   
-      <BoardShell initialBoard={board} requestedCardId={requestedCardId} />
+      <BoardShell
+        initialBoard={board}
+        requestedCardId={requestedCardId}
+        requestedCardAutoFocus={requestedCardAutoFocus}
+      />
     </div>
   );
   

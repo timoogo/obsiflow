@@ -15,6 +15,7 @@ import {
   ChecklistModule,
   Module,
   parseModulesFromCard,
+  serializeModulesForYaml,
   sanitizeModules,
 } from "./card-modules.logic";
 import { ActionsPanel } from "./CardDialog.ActionsPanel";
@@ -25,6 +26,16 @@ import { useCardModules } from "./useCardModules";
 import { useCardSaving } from "./useCardSaving";
 import { useModulesStructureController } from "./useModulesStructureController";
 import { useModuleAutoCleanup } from "./useModuleAutoCleanup";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 const CARD_DIALOG_SCOPE = "card-dialog-modules";
 
@@ -38,6 +49,7 @@ export type CardDialogProps = {
   descriptor: BoardDescriptor | null;
   onSaved: () => Promise<void> | void;
   onOpenInObsidian?: () => void;
+  autoFocus?: boolean;
 };
 
 export function CardDialog({
@@ -50,6 +62,7 @@ export function CardDialog({
   descriptor,
   onSaved,
   onOpenInObsidian,
+  autoFocus = false,
 }: CardDialogProps) {
   const [title, setTitle] = useState<string>(
     typeof card?.yaml?.title === "string" ? card.yaml.title : ""
@@ -59,6 +72,7 @@ export function CardDialog({
   const [isSaveTemplateDialogOpen, setIsSaveTemplateDialogOpen] =
     useState(false);
   const [isTemplateSubmitting, setIsTemplateSubmitting] = useState(false);
+  const [isConfirmCloseOpen, setIsConfirmCloseOpen] = useState(false);
   const [activeChecklistItem, setActiveChecklistItem] = useState<{
     moduleId: string;
     itemId: string;
@@ -73,6 +87,7 @@ export function CardDialog({
   const canRenderModules = Boolean(resolvedProjectId && currentCardId);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const autoFocusHandledRef = useRef<string | null>(null);
   const setCommandCardContext = useCommandCenterStore(
     (state) => state.setCardContext
   );
@@ -117,6 +132,11 @@ export function CardDialog({
   );
 
   const moduleRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const savedSnapshotRef = useRef<{
+    cardId: string | null;
+    title: string;
+    modulesSerialized: string;
+  }>({ cardId: null, title: "", modulesSerialized: "[]" });
 
   const registerModuleRef = useCallback(
     (moduleId: string, node: HTMLDivElement | null) => {
@@ -411,6 +431,21 @@ export function CardDialog({
     onSaved,
   });
 
+  const isDirty = useMemo(() => {
+    if (!card) {
+      return false;
+    }
+    const snapshot = savedSnapshotRef.current;
+    if (!snapshot.cardId || snapshot.cardId !== card.id) {
+      return false;
+    }
+    if (snapshot.title !== title) {
+      return true;
+    }
+    const currentSerialized = JSON.stringify(serializeModulesForYaml(modules));
+    return currentSerialized !== snapshot.modulesSerialized;
+  }, [card, modules, title]);
+
   const handleChecklistCommandInsertAfter = useCallback(() => {
     if (!activeChecklistItem || disabled) return;
     const newId = handleChecklistInsertAfter(
@@ -480,6 +515,11 @@ export function CardDialog({
       setTitle("");
       setIsEditingTitle(false);
       setModules([]);
+      savedSnapshotRef.current = {
+        cardId: null,
+        title: "",
+        modulesSerialized: "[]",
+      };
       setScope(CARD_DIALOG_SCOPE);
       setParticipant(CARD_DIALOG_SCOPE, null);
       exitFn();
@@ -487,6 +527,7 @@ export function CardDialog({
       setShowMetadata(false);
       setActiveChecklistItem(null);
       setChecklistFocusRequest(null);
+      setIsConfirmCloseOpen(false);
       return;
     }
 
@@ -500,6 +541,11 @@ export function CardDialog({
     // Modules
     const parsedModules = sanitizeModules(parseModulesFromCard(card));
     setModules(parsedModules);
+    savedSnapshotRef.current = {
+      cardId: card.id,
+      title: nextTitle,
+      modulesSerialized: JSON.stringify(serializeModulesForYaml(parsedModules)),
+    };
 
     // Focus & scopes
     setScope(CARD_DIALOG_SCOPE);
@@ -511,6 +557,7 @@ export function CardDialog({
     setShowMetadata(false);
     setActiveChecklistItem(null);
     setChecklistFocusRequest(null);
+    setIsConfirmCloseOpen(false);
   }, [card?.id]); // clé stable pour relancer seulement quand on change de card
   
 
@@ -583,12 +630,96 @@ export function CardDialog({
     }
   }, [isEditingTitle]);
 
+  useEffect(() => {
+    if (!open) {
+      autoFocusHandledRef.current = null;
+      return;
+    }
+    if (!autoFocus || !card) {
+      return;
+    }
+    if (autoFocusHandledRef.current === card.id) {
+      return;
+    }
+    autoFocusHandledRef.current = card.id;
+    setIsEditingTitle(true);
+    requestAnimationFrame(() => {
+      if (titleInputRef.current) {
+        titleInputRef.current.focus();
+        titleInputRef.current.select();
+        return;
+      }
+      const firstModuleId = modules[0]?.id ?? null;
+      if (!firstModuleId) {
+        return;
+      }
+      if (!focusFirstInteractiveElement(firstModuleId)) {
+        focusModuleContainer(firstModuleId);
+      }
+    });
+  }, [
+    autoFocus,
+    card,
+    focusFirstInteractiveElement,
+    focusModuleContainer,
+    modules,
+    open,
+  ]);
+
+  const finalizeSaveSnapshot = useCallback(() => {
+    if (!card) {
+      return;
+    }
+    savedSnapshotRef.current = {
+      cardId: card.id,
+      title,
+      modulesSerialized: JSON.stringify(serializeModulesForYaml(modules)),
+    };
+  }, [card, modules, title]);
+
   const handleSave = useCallback(async () => {
+    if (isSaving || !isDirty) {
+      return;
+    }
     const success = await saveCard();
     if (success) {
+      finalizeSaveSnapshot();
       onOpenChange(false);
     }
-  }, [onOpenChange, saveCard]);
+  }, [finalizeSaveSnapshot, isDirty, isSaving, onOpenChange, saveCard]);
+
+  const handleSaveOnly = useCallback(async () => {
+    if (isSaving || !isDirty) {
+      return;
+    }
+    const success = await saveCard();
+    if (success) {
+      finalizeSaveSnapshot();
+    }
+  }, [finalizeSaveSnapshot, isDirty, isSaving, saveCard]);
+
+  const requestClose = useCallback(() => {
+    if (!open || isSaving) {
+      return;
+    }
+    if (!isDirty) {
+      onOpenChange(false);
+      return;
+    }
+    console.log("[Card] request close dirty → confirm");
+    setIsConfirmCloseOpen(true);
+  }, [isDirty, isSaving, onOpenChange, open]);
+
+  const handleRootOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        onOpenChange(true);
+        return;
+      }
+      requestClose();
+    },
+    [onOpenChange, requestClose]
+  );
 
   const openSaveTemplateDialog = useCallback(() => {
     if (!card) return;
@@ -606,6 +737,104 @@ export function CardDialog({
     },
     [handleSaveTemplate]
   );
+
+  useEffect(() => {
+    if (!open) {
+      setIsConfirmCloseOpen(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      if (isConfirmCloseOpen) {
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        requestClose();
+        return;
+      }
+      const isSaveCombo =
+        (event.key === "s" || event.key === "S") &&
+        (event.ctrlKey || event.metaKey);
+      if (isSaveCombo) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!isSaving && isDirty) {
+          console.log("[Card] save via Ctrl+S");
+          void handleSaveOnly();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [
+    handleSaveOnly,
+    isConfirmCloseOpen,
+    isDirty,
+    isSaving,
+    open,
+    requestClose,
+  ]);
+
+  useEffect(() => {
+    if (!isConfirmCloseOpen) {
+      return;
+    }
+    const handleConfirmKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key !== "y" && key !== "n" && key !== "s") {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (key === "n") {
+        setIsConfirmCloseOpen(false);
+        return;
+      }
+      if (key === "y") {
+        setIsConfirmCloseOpen(false);
+        onOpenChange(false);
+        return;
+      }
+      if (key === "s") {
+        if (isSaving || !isDirty) {
+          return;
+        }
+        void (async () => {
+          const success = await saveCard();
+          if (success) {
+            finalizeSaveSnapshot();
+            setIsConfirmCloseOpen(false);
+            onOpenChange(false);
+          }
+        })();
+      }
+    };
+    window.addEventListener("keydown", handleConfirmKey, true);
+    return () => {
+      window.removeEventListener("keydown", handleConfirmKey, true);
+    };
+  }, [
+    finalizeSaveSnapshot,
+    isConfirmCloseOpen,
+    isDirty,
+    isSaving,
+    onOpenChange,
+    saveCard,
+  ]);
 
   useEffect(() => {
     // Si le dialog n'est pas ouvert ou qu'on n'a pas le contexte complet,
@@ -691,7 +920,7 @@ export function CardDialog({
 
   return (
     <>
-      <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Root open={open} onOpenChange={handleRootOpenChange}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="fixed inset-0 bg-black/50" />
           <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-50 h-[90vh] w-full max-w-5xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border bg-background shadow-xl">
@@ -846,20 +1075,18 @@ export function CardDialog({
               </div>
 
               <footer className="flex flex-col gap-2 border-t px-6 py-4 sm:flex-row sm:justify-end">
-                <DialogPrimitive.Close asChild>
-                  <button
-                    type="button"
-                    className="rounded border px-4 py-2 text-sm"
-                    onClick={() => onOpenChange(false)}
-                  >
-                    Annuler
-                  </button>
-                </DialogPrimitive.Close>
+                <button
+                  type="button"
+                  className="rounded border px-4 py-2 text-sm"
+                  onClick={requestClose}
+                >
+                  Annuler
+                </button>
                 <button
                   type="button"
                   className="rounded bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
                   onClick={handleSave}
-                  disabled={disabled}
+                  disabled={disabled || !isDirty}
                 >
                   {isSaving ? "Enregistrement…" : "Enregistrer"}
                 </button>
@@ -875,6 +1102,52 @@ export function CardDialog({
         onConfirm={handleTemplateDialogConfirm}
         isSubmitting={isTemplateSubmitting}
       />
+      <AlertDialog
+        open={isConfirmCloseOpen}
+        onOpenChange={setIsConfirmCloseOpen}
+      >
+        <AlertDialogContent
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>Modifications non sauvegardees</AlertDialogTitle>
+            <AlertDialogDescription>
+              Des changements ne sont pas enregistres. Y pour abandonner, N pour
+              rester, S pour sauvegarder puis fermer.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setIsConfirmCloseOpen(false)}>
+              Rester (N)
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setIsConfirmCloseOpen(false);
+                onOpenChange(false);
+              }}
+            >
+              Abandonner (Y)
+            </AlertDialogAction>
+            <AlertDialogAction
+              onClick={async () => {
+                if (isSaving || !isDirty) {
+                  return;
+                }
+                const success = await saveCard();
+                if (success) {
+                  finalizeSaveSnapshot();
+                  setIsConfirmCloseOpen(false);
+                  onOpenChange(false);
+                }
+              }}
+            >
+              Sauvegarder (S)
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }

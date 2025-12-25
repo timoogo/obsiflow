@@ -22,6 +22,13 @@ type CommandExecutionContextDefinition = {
   boardDomainGateway?: BoardDomainGateway;
 };
 
+type CommandActionResultDefinition = {
+  kind: "card";
+  cardId: string;
+  fsPath: string;
+  boardPath: string;
+};
+
 type CommandActionDefinition = {
   id: string;
   label: string;
@@ -35,7 +42,11 @@ type CommandActionDefinition = {
   icon?: ReactNode;
   run: (
     executionContext: CommandExecutionContextDefinition
-  ) => void | Promise<void>;
+  ) =>
+    | void
+    | null
+    | CommandActionResultDefinition
+    | Promise<void | null | CommandActionResultDefinition>;
 };
 
 type SearchableCardDefinition = {
@@ -73,5 +84,6 @@ export type CommandContext = CommandContextDefinition;
 export type CommandExecutionContext = CommandExecutionContextDefinition;
 export type CommandVisualKind = CommandVisualKindDefinition;
 export type CommandAction = CommandActionDefinition;
+export type CommandActionResult = CommandActionResultDefinition;
 export type SearchableCard = SearchableCardDefinition;
 export type { CardActionHandlers, BoardDomainGateway };

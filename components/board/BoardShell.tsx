@@ -1,22 +1,28 @@
 "use client";
 
-import { useMemo, useState, useCallback, useEffect, useRef } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import type { BoardWithContext } from "@/lib/server/board/types";
-import { descriptorToIdentifier, descriptorToQuery } from "@/lib/obsiflow/board.identity";
-import { logToExternal } from "@/lib/logging/external-logger";
-import BoardHeader from "./BoardHeader";
-import BoardColumns from "./BoardColumns";
+import { parseModulesFromCard } from "@/app/board/card-modules.logic";
 import { CardDialog } from "@/app/board/CardDialog";
-import { CreateCardFromTemplateDialog, type TemplateCreationResult } from "./CreateCardFromTemplateDialog";
-import { useCommandCenterStore } from "@/store/command-center.store";
 import { useCommandFocusController } from "@/app/shared/command-focus.controller";
 import {
   type CommandScopeShortcutMap,
   useCommandScopeShortcuts,
 } from "@/app/shared/command-shortcut.router";
-import { parseModulesFromCard } from "@/app/board/card-modules.logic";
 import { getCardPreviewFromModules } from "@/lib/card/card-preview";
+import { logToExternal } from "@/lib/logging/external-logger";
+import {
+  descriptorToIdentifier,
+  descriptorToQuery,
+} from "@/lib/obsiflow/board.identity";
+import type { BoardWithContext } from "@/lib/server/board/types";
+import { useCommandCenterStore } from "@/store/command-center.store";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import BoardColumns from "./BoardColumns";
+import BoardHeader from "./BoardHeader";
+import {
+  CreateCardFromTemplateDialog,
+  type TemplateCreationResult,
+} from "./CreateCardFromTemplateDialog";
 
 type RawCard = BoardWithContext["cards"][string];
 export type CardView = RawCard & {
@@ -33,6 +39,7 @@ const BOARD_SCOPE_ID = "board-cards";
 export type BoardShellProps = {
   initialBoard: BoardWithContext | null;
   requestedCardId?: string | null;
+  requestedCardAutoFocus?: boolean;
 };
 
 function getCardTitle(card: RawCard): string {
@@ -62,27 +69,42 @@ function getCardPreview(card: RawCard): string {
   return getCardPreviewFromModules(modules);
 }
 
-export default function BoardShell({ initialBoard, requestedCardId }: BoardShellProps) {
+export default function BoardShell({
+  initialBoard,
+  requestedCardId,
+  requestedCardAutoFocus = false,
+}: BoardShellProps) {
   const [board, setBoard] = useState<BoardWithContext | null>(initialBoard);
   const [selectedCard, setSelectedCard] = useState<CardView | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [autoFocusCardId, setAutoFocusCardId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isMutating, setIsMutating] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
   const autoOpenCardIdRef = useRef<string | null>(null);
   const boardStateRef = useRef<BoardWithContext | null>(initialBoard);
   const cardPositionRef = useRef<
-    Map<
-      string,
-      { columnId: string; columnIndex: number; cardIndex: number }
-    >
+    Map<string, { columnId: string; columnIndex: number; cardIndex: number }>
   >(new Map());
   const columnStructureRef = useRef<Array<{ id: string; cards: string[] }>>([]);
   const activeParticipantRef = useRef<string | null>(null);
   const [createDialogState, setCreateDialogState] = useState<{
     open: boolean;
     columnId: string | null;
-  }>({ open: false, columnId: null });
+    source: "command" | "context" | null;
+    requestId: string | null;
+  }>({ open: false, columnId: null, source: null, requestId: null });
+  const createDialogResolvedRef = useRef(false);
+
+  const generateRequestId = useCallback(() => {
+    if (
+      typeof crypto !== "undefined" &&
+      typeof crypto.randomUUID === "function"
+    ) {
+      return crypto.randomUUID();
+    }
+    return Math.random().toString(36).slice(2, 10);
+  }, []);
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -128,7 +150,9 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         logToExternal(
           "BOARD_DOMAIN",
           "DEBUG",
-          `BoardDomainGateway updateBoardState applied (cardCount=${Object.keys(next.cards ?? {}).length})`
+          `BoardDomainGateway updateBoardState applied (cardCount=${
+            Object.keys(next.cards ?? {}).length
+          })`
         );
       },
     };
@@ -141,7 +165,9 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
   const descriptor = board?.descriptor ?? null;
   const projectId = descriptor?.projectId ?? null;
   const branchName = descriptor?.branchName ?? null;
-  const boardIdentifier = descriptor ? descriptorToIdentifier(descriptor) : null;
+  const boardIdentifier = descriptor
+    ? descriptorToIdentifier(descriptor)
+    : null;
 
   const updateQueryParams = useCallback(
     (patch: Record<string, string | null>, options?: { replace?: boolean }) => {
@@ -162,7 +188,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         router.push(url);
       }
     },
-    [pathname, router, searchParams],
+    [pathname, router, searchParams]
   );
 
   const columns = useMemo<ColumnView[]>(() => {
@@ -170,7 +196,9 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     const { columnsOrder = [], columns = {}, cards = {} } = board;
 
     const orderedIds =
-      columnsOrder.length > 0 ? columnsOrder : (Object.keys(columns) as string[]);
+      columnsOrder.length > 0
+        ? columnsOrder
+        : (Object.keys(columns) as string[]);
 
     return orderedIds
       .map((columnId) => {
@@ -191,8 +219,8 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
           typeof column.settings?.label === "string"
             ? column.settings.label
             : typeof column.settings?.name === "string"
-              ? column.settings.name
-              : columnId;
+            ? column.settings.name
+            : columnId;
 
         return {
           ...column,
@@ -228,21 +256,15 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     }));
   }, [board]);
 
-  const cardIndexMap = useMemo(
-    () => {
-      const map = new Map<
-        string,
-        { card: CardView; columnIndex: number }
-      >();
-      columns.forEach((column, columnIndex) => {
-        column.cards.forEach((card) => {
-          map.set(card.id, { card, columnIndex });
-        });
+  const cardIndexMap = useMemo(() => {
+    const map = new Map<string, { card: CardView; columnIndex: number }>();
+    columns.forEach((column, columnIndex) => {
+      column.cards.forEach((card) => {
+        map.set(card.id, { card, columnIndex });
       });
-      return map;
-    },
-    [columns]
-  );
+    });
+    return map;
+  }, [columns]);
 
   useEffect(() => {
     if (isDialogOpen) {
@@ -313,9 +335,8 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         console.error("[BoardShell] openCardInObsidian error", error);
       }
     },
-    [projectId],
+    [projectId]
   );
-  
 
   const reloadBoard = useCallback(async () => {
     if (!descriptor) {
@@ -342,10 +363,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       setBoard(payload as BoardWithContext);
       const finishedAt =
         typeof performance !== "undefined" ? performance.now() : Date.now();
-      const duration = Math.max(
-        0,
-        Math.round(finishedAt - startedAt)
-      );
+      const duration = Math.max(0, Math.round(finishedAt - startedAt));
       logToExternal("BOARD_LOAD", "DEBUG", `board reloaded in ${duration}ms`);
     } catch (error) {
       const message =
@@ -403,10 +421,35 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     [descriptor, reloadBoard]
   );
 
+  const scrollCardIntoView = useCallback((cardId: string) => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const node = document.querySelector<HTMLElement>(
+      `[data-card-id="${cardId}"]`
+    );
+    if (!node) {
+      return;
+    }
+    node.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+      inline: "center",
+    });
+  }, []);
+
   const openCard = useCallback(
-    (card: CardView, shouldUpdateUrl: boolean) => {
+    (
+      card: CardView,
+      shouldUpdateUrl: boolean,
+      options?: { autoFocus?: boolean; scrollToCard?: boolean }
+    ) => {
       setSelectedCard(card);
       setIsDialogOpen(true);
+      setAutoFocusCardId(options?.autoFocus ? card.id : null);
+      if (options?.scrollToCard) {
+        scrollCardIntoView(card.id);
+      }
       if (!shouldUpdateUrl) {
         return;
       }
@@ -419,7 +462,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         card: card.id,
       });
     },
-    [branchName, projectId, updateQueryParams],
+    [branchName, projectId, scrollCardIntoView, updateQueryParams]
   );
 
   const focusCardForCommands = useCallback(
@@ -461,6 +504,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       if (!targetCardId) {
         return false;
       }
+      console.log("[Board] arrow nav", direction === 1 ? "down" : "up");
       setActiveParticipant(BOARD_SCOPE_ID, targetCardId);
       return true;
     },
@@ -479,10 +523,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       }
       const structures = columnStructureRef.current;
       let targetColumnIndex = metadata.columnIndex + direction;
-      while (
-        targetColumnIndex >= 0 &&
-        targetColumnIndex < structures.length
-      ) {
+      while (targetColumnIndex >= 0 && targetColumnIndex < structures.length) {
         const candidate = structures[targetColumnIndex];
         if (candidate && candidate.cards.length > 0) {
           const targetCardIndex = Math.min(
@@ -491,6 +532,10 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
           );
           const targetCardId = candidate.cards[targetCardIndex];
           if (targetCardId) {
+            console.log(
+              "[Board] arrow nav",
+              direction === 1 ? "right" : "left"
+            );
             setActiveParticipant(BOARD_SCOPE_ID, targetCardId);
             return true;
           }
@@ -524,19 +569,14 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       return;
     }
     focusCardForCommands(activeParticipantId);
-  }, [
-    activeParticipantId,
-    activeScope,
-    cardIndexMap,
-    focusCardForCommands,
-  ]);
+  }, [activeParticipantId, activeScope, cardIndexMap, focusCardForCommands]);
 
   const handleOpenCard = useCallback(
     (card: CardView) => {
       focusCardForCommands(card.id);
       openCard(card, true);
     },
-    [focusCardForCommands, openCard],
+    [focusCardForCommands, openCard]
   );
 
   const handleDialogChange = useCallback(
@@ -544,15 +584,16 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       setIsDialogOpen(open);
       if (!open) {
         setSelectedCard(null);
+        setAutoFocusCardId(null);
         updateQueryParams(
           {
             card: null,
           },
-          { replace: true },
+          { replace: true }
         );
       }
     },
-    [updateQueryParams],
+    [updateQueryParams]
   );
 
   useEffect(() => {
@@ -567,9 +608,18 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     if (targetCard) {
       autoOpenCardIdRef.current = requestedCardId;
       focusCardForCommands(targetCard.id);
-      openCard(targetCard, false);
+      openCard(targetCard, false, {
+        autoFocus: requestedCardAutoFocus,
+        scrollToCard: requestedCardAutoFocus,
+      });
     }
-  }, [requestedCardId, flatNodes, openCard, focusCardForCommands]);
+  }, [
+    requestedCardAutoFocus,
+    requestedCardId,
+    flatNodes,
+    openCard,
+    focusCardForCommands,
+  ]);
 
   const handleMoveCard = useCallback(
     async (
@@ -624,9 +674,26 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
     [focusCardForCommands, mutateBoard]
   );
 
-  const openCreateDialog = useCallback((columnId?: string | null) => {
-    setCreateDialogState({ open: true, columnId: columnId ?? null });
-  }, []);
+  const openCreateDialog = useCallback(
+    (
+      columnId?: string | null,
+      options?: { source?: "command" | "context"; requestId?: string | null }
+    ) => {
+      createDialogResolvedRef.current = false;
+      const source = options?.source ?? null;
+      const requestId =
+        source === "command"
+          ? options?.requestId ?? generateRequestId()
+          : options?.requestId ?? null;
+      setCreateDialogState({
+        open: true,
+        columnId: columnId ?? null,
+        source,
+        requestId,
+      });
+    },
+    [generateRequestId]
+  );
   const handleCardFocus = useCallback(
     (card: CardView) => {
       focusCardForCommands(card.id);
@@ -636,9 +703,45 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
 
   const handleCreateCardInColumn = useCallback(
     (columnId: string) => {
-      openCreateDialog(columnId);
+      openCreateDialog(columnId, { source: "context", requestId: null });
     },
     [openCreateDialog]
+  );
+
+  const getCardFromBoardState = useCallback((cardId: string) => {
+    const current = boardStateRef.current;
+    return current?.cards?.[cardId] ?? null;
+  }, []);
+
+  const findCardByPath = useCallback((cardPath?: string | null) => {
+    if (!cardPath) return null;
+    const current = boardStateRef.current;
+    if (!current) return null;
+    return (
+      Object.values(current.cards ?? {}).find(
+        (entry) => entry.path === cardPath
+      ) ?? null
+    );
+  }, []);
+
+  const waitForCardInBoardState = useCallback(
+    async (cardId: string, cardPath?: string | null) => {
+      const findNow = () => getCardFromBoardState(cardId);
+      let card = findNow();
+      if (card) return card;
+      if (typeof window === "undefined") {
+        return cardPath ? findCardByPath(cardPath) : null;
+      }
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve())
+        );
+        card = findNow();
+        if (card) return card;
+      }
+      return cardPath ? findCardByPath(cardPath) : null;
+    },
+    [findCardByPath, getCardFromBoardState]
   );
 
   const handleTemplateCreate = useCallback(
@@ -679,31 +782,85 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
           payload?.error ?? "Impossible de créer la card depuis le template."
         );
       }
+      console.log("[Create] created", {
+        cardId: payload.cardId,
+        path: payload.path,
+      });
       await reloadBoard();
+      const createdCard = await waitForCardInBoardState(
+        payload.cardId as string,
+        payload.path as string
+      );
+      console.log("[Create] board has card?", Boolean(createdCard));
+
       return {
         cardId: payload.cardId as string,
         columnId: payload.columnId as string,
         path: payload.path as string,
       };
     },
-    [descriptor, reloadBoard]
+    [descriptor, reloadBoard, waitForCardInBoardState]
   );
 
   const handleTemplateCardCreated = useCallback(
     (result: TemplateCreationResult) => {
       if (typeof window === "undefined" || !descriptor) return;
+
+      createDialogResolvedRef.current = true;
+
       const boardId = descriptorToIdentifier(descriptor);
-      window.dispatchEvent(
-        new CustomEvent("obsiflow:command-card-request", {
-          detail: {
-            projectId: descriptor.projectId,
-            boardId,
+
+      // 1) resolve pour le flow "command" (waitForCreateCardResult)
+      if (createDialogState.source === "command") {
+        if (createDialogState.requestId) {
+          window.dispatchEvent(
+            new CustomEvent("obsiflow:command-create-card-resolved", {
+              detail: {
+                requestId: createDialogState.requestId,
+                cardId: result.cardId,
+                fsPath: result.path,
+                boardPath: boardId,
+              },
+            })
+          );
+        } else {
+          console.warn(
+            "[BoardShell] Missing requestId for command-driven create dialog"
+          );
+        }
+      }
+
+      // 2) ouverture locale (no event, no parent prop)
+      void (async () => {
+        const raw = await waitForCardInBoardState(result.cardId, result.path);
+        if (!raw) {
+          console.warn("[BoardShell] created card not found in board state", {
             cardId: result.cardId,
-          },
-        })
-      );
+            path: result.path,
+            hasBoard: Boolean(boardStateRef.current),
+          });
+          return;
+        }
+
+        const cardView: CardView = {
+          ...raw,
+          displayTitle: getCardTitle(raw),
+          previewText: getCardPreview(raw),
+        };
+
+        console.log("[Create] opening", result.cardId);
+        focusCardForCommands(cardView.id);
+        openCard(cardView, false, { autoFocus: true, scrollToCard: true });
+      })();
     },
-    [descriptor]
+    [
+      createDialogState.requestId,
+      createDialogState.source,
+      descriptor,
+      focusCardForCommands,
+      openCard,
+      waitForCardInBoardState,
+    ]
   );
 
   const boardScopeShortcuts = useMemo<CommandScopeShortcutMap>(() => {
@@ -738,11 +895,26 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       );
     };
     const handleCreateRequest = (event: Event) => {
-      const detail = (event as CustomEvent<{ columnId?: string | null }>).detail;
-      openCreateDialog(detail?.columnId ?? null);
+      const detail = (
+        event as CustomEvent<{
+          columnId?: string | null;
+          source?: "command" | "context";
+          requestId?: string;
+        }>
+      ).detail;
+      openCreateDialog(detail?.columnId ?? null, {
+        source: detail?.source ?? "command",
+        requestId: detail?.requestId ?? null,
+      });
     };
-    window.addEventListener("obsiflow:board-reload-request", handleReloadRequest);
-    window.addEventListener("obsiflow:create-card-request", handleCreateRequest);
+    window.addEventListener(
+      "obsiflow:board-reload-request",
+      handleReloadRequest
+    );
+    window.addEventListener(
+      "obsiflow:create-card-request",
+      handleCreateRequest
+    );
     return () => {
       window.removeEventListener(
         "obsiflow:board-reload-request",
@@ -757,20 +929,19 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const boardIdentifier = descriptor ? descriptorToIdentifier(descriptor) : null;
+    const boardIdentifier = descriptor
+      ? descriptorToIdentifier(descriptor)
+      : null;
     const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        projectId?: string;
-        boardId?: string;
-        cardId?: string;
-        targetColumnId?: string;
-      }>).detail;
-      if (
-        !detail ||
-        !board ||
-        !detail.cardId ||
-        !detail.targetColumnId
-      ) {
+      const detail = (
+        event as CustomEvent<{
+          projectId?: string;
+          boardId?: string;
+          cardId?: string;
+          targetColumnId?: string;
+        }>
+      ).detail;
+      if (!detail || !board || !detail.cardId || !detail.targetColumnId) {
         return;
       }
       if (
@@ -780,7 +951,11 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       ) {
         return;
       }
-      if (detail.boardId && boardIdentifier && detail.boardId !== boardIdentifier) {
+      if (
+        detail.boardId &&
+        boardIdentifier &&
+        detail.boardId !== boardIdentifier
+      ) {
         return;
       }
       const rawCard = board.cards?.[detail.cardId];
@@ -838,6 +1013,7 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
         boardId={boardIdentifier}
         descriptor={descriptor ?? null}
         onSaved={reloadBoard}
+        autoFocus={autoFocusCardId === selectedCard?.id}
         onOpenInObsidian={
           selectedCard?.path
             ? () => {
@@ -854,10 +1030,32 @@ export default function BoardShell({ initialBoard, requestedCardId }: BoardShell
       <CreateCardFromTemplateDialog
         open={createDialogState.open}
         onOpenChange={(nextOpen) => {
-          setCreateDialogState((current) => ({
-            open: nextOpen,
-            columnId: nextOpen ? current.columnId : null,
-          }));
+          setCreateDialogState((current) => {
+            if (!nextOpen) {
+              if (
+                current.source === "command" &&
+                current.requestId &&
+                !createDialogResolvedRef.current &&
+                typeof window !== "undefined"
+              ) {
+                window.dispatchEvent(
+                  new CustomEvent("obsiflow:command-create-card-cancelled", {
+                    detail: { requestId: current.requestId },
+                  })
+                );
+              }
+              return {
+                open: false,
+                columnId: null,
+                source: null,
+                requestId: null,
+              };
+            }
+            return {
+              ...current,
+              open: true,
+            };
+          });
         }}
         descriptor={descriptor ?? null}
         columnId={createDialogState.columnId}

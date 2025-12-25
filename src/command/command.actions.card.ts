@@ -1,7 +1,11 @@
 import { runBaseAction, type BaseActionContext } from "@/actions/actions.base";
 import type { BoardState } from "@/domain/card.domain";
 import { logToExternal } from "@/lib/logging/external-logger";
-import type { CommandExecutionContext, CommandAction } from "./command.types";
+import type {
+  CommandAction,
+  CommandActionResult,
+  CommandExecutionContext,
+} from "./command.types";
 
 function describeDomElement(node: Element | null | undefined) {
   if (!node) {
@@ -231,7 +235,7 @@ function buildDomainCardActions(
     kind: "create",
     run: () => {
       logToExternal("CARD_ACTION", "INFO", "card.create_follow_up triggered");
-      createFollowUpCard(executionContext);
+      return createFollowUpCard(executionContext);
     },
   });
 
@@ -243,7 +247,7 @@ function buildDomainCardActions(
     kind: "create",
     run: () => {
       logToExternal("CARD_ACTION", "INFO", "card.duplicate_current triggered");
-      duplicateActiveCard(executionContext);
+      return duplicateActiveCard(executionContext);
     },
   });
 
@@ -315,6 +319,12 @@ type DomainExecutor = (params: {
   cardId: string;
 }) => BaseActionContext<"card"> | null;
 
+type DomainExecutorWithResult = (params: {
+  boardState: BoardState;
+  ctx: BaseActionContext<"card">;
+  cardId: string;
+}) => { nextCtx: BaseActionContext<"card">; result?: CommandActionResult | null } | null;
+
 function runCardDomainAction(
   executionContext: CommandExecutionContext,
   executor: DomainExecutor
@@ -341,8 +351,37 @@ function runCardDomainAction(
   gateway.updateBoardState(nextCtx.state);
 }
 
-function createFollowUpCard(executionContext: CommandExecutionContext): void {
-  runCardDomainAction(executionContext, ({ boardState, ctx, cardId }) => {
+function runCardDomainActionWithResult(
+  executionContext: CommandExecutionContext,
+  executor: DomainExecutorWithResult
+): CommandActionResult | null {
+  const gateway = executionContext.boardDomainGateway;
+  if (!gateway) {
+    console.warn("[CommandCenter] Domain action sans boardDomainGateway");
+    return null;
+  }
+  const cardId = resolveTargetCardId(executionContext);
+  if (!cardId) {
+    console.warn("[CommandCenter] Domain action sans card active/focused");
+    return null;
+  }
+  const boardState = gateway.getBoardState();
+  const ctx: BaseActionContext<"card"> = {
+    source: "keyboard",
+    state: boardState,
+  };
+  const actionResult = executor({ boardState, ctx, cardId });
+  if (!actionResult) {
+    return null;
+  }
+  gateway.updateBoardState(actionResult.nextCtx.state);
+  return actionResult.result ?? null;
+}
+
+function createFollowUpCard(
+  executionContext: CommandExecutionContext
+): CommandActionResult | null {
+  return runCardDomainActionWithResult(executionContext, ({ boardState, ctx, cardId }) => {
     const activeCard = getActiveCard(boardState, cardId);
     const parentColumnId =
       activeCard?.columnId ?? getOrderedColumnIds(boardState)[0];
@@ -358,7 +397,7 @@ function createFollowUpCard(executionContext: CommandExecutionContext): void {
       ? `Suivi · ${deriveCardTitle(activeCard)}`
       : "Nouvelle card";
 
-    return runBaseAction("card", "create", ctx, {
+    const nextCtx = runBaseAction("card", "create", ctx, {
       parentId: parentColumnId,
       position: activeCard ? { kind: "after", id: activeCard.id } : undefined,
       payload: {
@@ -366,11 +405,20 @@ function createFollowUpCard(executionContext: CommandExecutionContext): void {
         initialYaml: activeCard ? { followUpFrom: activeCard.id } : undefined,
       },
     });
+    const createdCardId = findCreatedCardId(boardState, nextCtx.state);
+    return {
+      nextCtx,
+      result: createdCardId
+        ? buildCardResult(executionContext, nextCtx.state, createdCardId)
+        : null,
+    };
   });
 }
 
-function duplicateActiveCard(executionContext: CommandExecutionContext): void {
-  runCardDomainAction(executionContext, ({ boardState, ctx, cardId }) => {
+function duplicateActiveCard(
+  executionContext: CommandExecutionContext
+): CommandActionResult | null {
+  return runCardDomainActionWithResult(executionContext, ({ boardState, ctx, cardId }) => {
     const card = getActiveCard(boardState, cardId);
     if (!card) {
       console.warn("[CommandCenter] duplicate sans card active", {
@@ -379,11 +427,18 @@ function duplicateActiveCard(executionContext: CommandExecutionContext): void {
       return null;
     }
 
-    return runBaseAction("card", "duplicate", ctx, {
+    const nextCtx = runBaseAction("card", "duplicate", ctx, {
       resourceId: card.id,
       toParentId: card.columnId,
       position: { kind: "after", id: card.id },
     });
+    const createdCardId = findCreatedCardId(boardState, nextCtx.state);
+    return {
+      nextCtx,
+      result: createdCardId
+        ? buildCardResult(executionContext, nextCtx.state, createdCardId)
+        : null,
+    };
   });
 }
 
@@ -478,6 +533,37 @@ function resolveTargetCardId(
   executionContext: CommandExecutionContext
 ): string | null {
   return executionContext.activeCardId ?? executionContext.focusedCardId ?? null;
+}
+
+function findCreatedCardId(
+  previous: BoardState,
+  next: BoardState
+): string | null {
+  const previousIds = new Set(Object.keys(previous.cards ?? {}));
+  const nextIds = Object.keys(next.cards ?? {});
+  const created = nextIds.find((cardId) => !previousIds.has(cardId));
+  return created ?? null;
+}
+
+function buildCardResult(
+  executionContext: CommandExecutionContext,
+  boardState: BoardState,
+  cardId: string
+): CommandActionResult | null {
+  const boardPath = executionContext.currentBoardId;
+  if (!boardPath) {
+    return null;
+  }
+  const card = boardState.cards[cardId];
+  if (!card) {
+    return null;
+  }
+  return {
+    kind: "card",
+    cardId: card.id,
+    fsPath: card.path ?? "",
+    boardPath,
+  };
 }
 
 function getActiveCard(
