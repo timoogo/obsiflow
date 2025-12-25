@@ -143,7 +143,10 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
   const setHomeScope = useCommandCenterStore((state) => state.setHomeScope);
   const [isBoardPickerOpen, setIsBoardPickerOpen] = React.useState(false);
   const [isWorkspaceDialogOpen, setIsWorkspaceDialogOpen] = React.useState(false);
-  const boards = React.useMemo(() => (Array.isArray(workspaces) ? workspaces : []), [workspaces]);
+  const boards = React.useMemo(
+    () => (Array.isArray(workspaces) ? workspaces : []),
+    [workspaces]
+  );
   const hasBoards = boards.length > 0;
 
   React.useEffect(() => {
@@ -249,11 +252,12 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
                             </div>
                             <div className="flex flex-col items-end gap-1">
                               <Button
+                                asChild
                                 variant="outline"
                                 size="sm"
                                 className="border border-emerald-400/50 bg-emerald-500/10 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 hover:text-emerald-900 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100"
                               >
-                                Ouvrir le board
+                                <span>Ouvrir le board</span>
                               </Button>
                               <span className="text-lg leading-none text-slate-400 transition-colors group-hover:text-emerald-400">
                                 →
@@ -637,7 +641,23 @@ function NewWorkspaceWizardDialog({
           ? JSON.stringify(data, null, 2)
           : JSON.stringify(payload, null, 2);
       setResultSnippet(serialized);
-      setCreatedWorkspaceId(formState.id.trim());
+      const responseId =
+        data && typeof data === "object"
+          ? (() => {
+              const projectIdValue = (data as { projectId?: unknown }).projectId;
+              if (typeof projectIdValue === "string" && projectIdValue.trim()) {
+                return projectIdValue.trim();
+              }
+              const idValue = (data as { id?: unknown }).id;
+              if (typeof idValue === "string" && idValue.trim()) {
+                return idValue.trim();
+              }
+              return null;
+            })()
+          : null;
+      const fallbackId = formState.id.trim();
+      const createdId = responseId ?? fallbackId;
+      setCreatedWorkspaceId(createdId);
       goToStep(4);
     } catch (networkError) {
       console.error("[NewWorkspaceWizardDialog] Impossible de créer le workspace", networkError);

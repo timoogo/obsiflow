@@ -3,6 +3,7 @@ import {
   getProjectSettings,
   loadBoard,
   resolveDefaultProjectId,
+  resolveWorkspaceFromQueryKey,
 } from "@/lib/server/board";
 import {
   discoverBranchesAndBoards,
@@ -62,15 +63,17 @@ export default async function BranchBoardPage({
 }
 
 async function resolveProjectContext(projectIdParam?: string) {
+  const workspace = resolveWorkspaceFromQueryKey(projectIdParam);
+  const workspaceLookupKey = workspace.projectId ?? workspace.id;
   const fallbackProjectId = resolveDefaultProjectId();
-  let projectId = projectIdParam ?? fallbackProjectId;
+  let projectId = projectIdParam?.trim() || workspace.id;
   let settings: ProjectSettings;
 
   try {
-    settings = await getProjectSettings(projectId);
+    settings = await getProjectSettings(workspaceLookupKey);
   } catch (error) {
     console.warn("[resolveProjectContext] getProjectSettings failed, fallback", {
-      triedProjectId: projectId,
+      triedProjectId: workspaceLookupKey,
       error,
     });
     projectId = fallbackProjectId;

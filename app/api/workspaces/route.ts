@@ -234,21 +234,25 @@ export async function POST(request: Request) {
         projectName: normalized.label ?? normalized.projectId ?? normalized.id,
       });
 
+      const vaultRootPath = path.dirname(settingsPath);
+
       await ensureDefaultBranchInitialized({
-        vaultRootPath: path.dirname(settingsPath),
+        vaultRootPath,
         defaultBranch: "main",
       });
+
+      await ensureWorkspaceLayoutIsValid(vaultRootPath);
     }
 
-    const created = listWorkspaceConfigs().find((w) => w.id === normalized.id);
-    if (!created) {
-      return NextResponse.json(
-        { error: "Workspace créé mais introuvable après rechargement." },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json(serializeWorkspaceConfig(normalized), {
+    const responsePayload = serializeWorkspaceConfig(normalized);
+    console.debug("[workspaces] POST /api/workspaces result", {
+      payloadId: id,
+      normalizedId: normalized.id,
+      normalizedProjectId: normalized.projectId ?? null,
+      responseId: responsePayload.id,
+      responseProjectId: responsePayload.projectId ?? null,
+    });
+    return NextResponse.json(responsePayload, {
       status: 201,
     });
   } catch (error) {
@@ -364,5 +368,20 @@ async function ensureDefaultBranchInitialized(options: {
   // colonnes core
   for (const column of DEFAULT_COLUMNS) {
     await fs.mkdir(path.join(boardRoot, column), { recursive: true });
+  }
+}
+
+async function ensureWorkspaceLayoutIsValid(vaultRootPath: string) {
+  const branchesPath = path.join(vaultRootPath, BRANCHES_DIR);
+  try {
+    const stat = await fs.stat(branchesPath);
+    if (!stat.isDirectory()) {
+      throw new Error("branches path is not a directory");
+    }
+  } catch {
+    console.warn(
+      "[workspaces] Vault exists but missing /branches. Workspace may be incomplete:",
+      vaultRootPath
+    );
   }
 }

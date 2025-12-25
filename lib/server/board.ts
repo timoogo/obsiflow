@@ -2,11 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import matter from "gray-matter";
 import type { Dirent } from "fs";
-import type {
-  BoardWithContext,
-  BranchContext,
-  BranchInfo,
-} from "./board/types";
+import type { BoardWithContext, BranchContext, BranchInfo } from "./board/types";
 import type { FilesystemBoardDescriptor } from "./board/board-filesystem";
 import {
   DEFAULT_COLUMNS,
@@ -27,6 +23,11 @@ import {
 } from "@/lib/workspaces/registry";
 import type { ResolvedWorkspace } from "@/lib/workspaces/types";
 
+const BRANCHES_DIR = "branches";
+const BRANCH_BOARD_DIR = "branch";
+const BRANCH_SETTINGS_FILENAME = "_global_settings.md";
+type BranchLayout = "modern" | "legacy";
+
 export function resolveDefaultProjectId(): string {
   const workspace = listWorkspaceConfigs()[0];
   if (!workspace) {
@@ -38,6 +39,47 @@ export function resolveDefaultProjectId(): string {
     workspace.label ??
     "default"
   );
+}
+
+export function resolveWorkspaceFromQueryKey(
+  keyFromQuery?: string
+): ResolvedWorkspace {
+  const workspaces = listWorkspaceConfigs();
+  if (!workspaces.length) {
+    throw new Error("No workspace defined in workspaces.json");
+  }
+
+  const trimmedKey = keyFromQuery?.trim();
+  let selectedWorkspace: ResolvedWorkspace | undefined;
+
+  if (trimmedKey) {
+    selectedWorkspace = workspaces.find(
+      (workspace) =>
+        workspace.id === trimmedKey || workspace.projectId === trimmedKey
+    );
+  } else {
+    selectedWorkspace = workspaces[0];
+  }
+
+  const logPayload = {
+    keyFromQuery: keyFromQuery ?? null,
+    matchedWorkspaceId: selectedWorkspace?.id ?? null,
+    matchedWorkspaceProjectId: selectedWorkspace?.projectId ?? null,
+    availableWorkspaceIdsAndProjectIds: workspaces.map((workspace) => ({
+      id: workspace.id,
+      projectId: workspace.projectId ?? null,
+    })),
+  };
+
+  console.debug("[board] resolveWorkspaceFromQueryKey", logPayload);
+
+  if (!selectedWorkspace) {
+    throw new Error(
+      `Workspace not found for key '${trimmedKey}'. Verify workspaces.json.`
+    );
+  }
+
+  return selectedWorkspace;
 }
 
 export function mapBranchToDirName(branchName: string): string {
@@ -85,10 +127,18 @@ export async function getProjectSettings(projectId: string) {
   };
 }
 
-async function isBranchDirectory(projectRoot: string, entry: Dirent) {
+async function isBranchDirectory(
+  rootPath: string,
+  entry: Dirent,
+  layout: BranchLayout
+) {
   if (!entry.isDirectory()) return false;
   if (entry.name.startsWith("_")) return false;
-  const settingsPath = path.join(projectRoot, entry.name, "_global_settings.md");
+  const branchDirPath =
+    layout === "modern"
+      ? path.join(rootPath, entry.name, BRANCH_BOARD_DIR)
+      : path.join(rootPath, entry.name);
+  const settingsPath = path.join(branchDirPath, BRANCH_SETTINGS_FILENAME);
   try {
     await fs.access(settingsPath);
     return true;
@@ -99,11 +149,21 @@ async function isBranchDirectory(projectRoot: string, entry: Dirent) {
 
 export async function listBranches(projectId: string): Promise<BranchInfo[]> {
   const { projectRoot } = await getProjectSettings(projectId);
-  const entries = await fs.readdir(projectRoot, { withFileTypes: true });
+  const modernRoot = path.join(projectRoot, BRANCHES_DIR);
+  let scanRoot = modernRoot;
+  let layout: BranchLayout = "modern";
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(modernRoot, { withFileTypes: true });
+  } catch {
+    layout = "legacy";
+    scanRoot = projectRoot;
+    entries = await fs.readdir(projectRoot, { withFileTypes: true });
+  }
   const branches: BranchInfo[] = [];
 
   for (const entry of entries) {
-    if (!(await isBranchDirectory(projectRoot, entry))) continue;
+    if (!(await isBranchDirectory(scanRoot, entry, layout))) continue;
     const branchDirName = entry.name;
     branches.push({
       branchDirName,
@@ -120,17 +180,7 @@ export async function buildBranchContext(
 ): Promise<BranchContext> {
   const { projectRoot, repoPath } = await getProjectSettings(projectId);
   const branchDirName = mapBranchToDirName(branchName);
-  const branchDirPath = path.join(projectRoot, branchDirName);
-  try {
-    const stats = await fs.stat(branchDirPath);
-    if (!stats.isDirectory()) {
-      throw new Error("Branch path is not a directory");
-    }
-  } catch (error) {
-    throw new Error(
-      `Branch directory not found for ${branchName} (${branchDirPath})`
-    );
-  }
+  const branchDirPath = await resolveBranchDirPath(projectRoot, branchDirName);
 
   return {
     projectId,
@@ -140,6 +190,37 @@ export async function buildBranchContext(
     branchDirName,
     branchDirPath,
   };
+}
+
+async function resolveBranchDirPath(
+  projectRoot: string,
+  branchDirName: string
+): Promise<string> {
+  const modernPath = path.join(
+    projectRoot,
+    BRANCHES_DIR,
+    branchDirName,
+    BRANCH_BOARD_DIR
+  );
+  if (await directoryExists(modernPath)) {
+    return modernPath;
+  }
+  const legacyPath = path.join(projectRoot, branchDirName);
+  if (await directoryExists(legacyPath)) {
+    return legacyPath;
+  }
+  throw new Error(
+    `Branch directory not found for ${branchDirName}. Looked for ${modernPath} and ${legacyPath}`
+  );
+}
+
+async function directoryExists(targetPath: string): Promise<boolean> {
+  try {
+    const stats = await fs.stat(targetPath);
+    return stats.isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 async function loadColumnSettings(columnDirPath: string) {
@@ -211,7 +292,7 @@ export async function loadBoardForBranch(
 ): Promise<BoardWithContext> {
   const branchSettingsPath = path.join(
     context.branchDirPath,
-    "_global_settings.md"
+    BRANCH_SETTINGS_FILENAME
   );
   const { frontmatter: branchSettings } = await readMarkdown(
     branchSettingsPath
@@ -532,4 +613,18 @@ function createDefaultCardSys(cardId: string): BoardDTO["cards"][string]["sys"] 
       at: timestamp,
     },
   };
+}
+async function resolveBoardRootPath(projectRoot: string, branchName: string) {
+  const modern = path.join(projectRoot, "branches", branchName, "branch");
+  try {
+    const stat = await fs.stat(modern);
+    if (stat.isDirectory()) return modern;
+  } catch {}
+
+  const legacy = path.join(projectRoot, branchName);
+  const legacyStat = await fs.stat(legacy); // si ça throw -> vrai problème
+  if (!legacyStat.isDirectory()) {
+    throw new Error(`Branch path is not a directory: ${legacy}`);
+  }
+  return legacy;
 }

@@ -40,13 +40,13 @@
     }
   },
   {
-    "id": "ratp",
-    "label": "ratp",
+    "id": "test",
+    "label": "test",
     "vault": {
-      "rootPath": "/home/timogo/Documents/obsiflow-vaults/ratp-pmr-reliability"
+      "rootPath": "/home/timogo/Documents/obsiflow-vaults/test"
     },
     "repo": {
-      "rootPath": "/home/timogo/Documents/projects/ratp-pmr-reliability"
+      "rootPath": "/home/timogo/Documents/projects/accessibility"
     }
   }
 ]
