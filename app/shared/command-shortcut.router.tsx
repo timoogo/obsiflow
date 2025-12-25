@@ -15,7 +15,9 @@ import {
   useCommandFocusController,
 } from "./command-focus.controller";
 import { logToExternal } from "@/lib/logging/external-logger";
+import { formatKeyboardCombo } from "@/lib/keyboard/keyboard-hud";
 import { useCommandCenterStore } from "@/store/command-center.store";
+import { pushKeyboardHudAction } from "@/store/keyboard-hud.store";
 import { openCardFromCommand } from "@/command/command.board.helpers";
 
 export type CommandShortcutAction =
@@ -123,6 +125,48 @@ const FOCUS_SHORTCUTS = {
   PREV_HORIZONTAL: { key: ARROWS.LEFT, primary: false, alt: false, shift: false },
 };
 
+const HUD_LABELS: Partial<Record<CommandShortcutAction, string>> = {
+  "delete-current": "Supprimer la card",
+  "move-current-up": "Monter la card",
+  "move-current-down": "Descendre la card",
+  "swap-current-up": "Permuter avec la card au-dessus",
+  "swap-current-down": "Permuter avec la card en dessous",
+  "toggle-structure-mode": "Basculer le mode structure",
+  "move-card-to-next-column": "Déplacer vers colonne suivante",
+  "move-card-to-previous-column": "Déplacer vers colonne précédente",
+};
+
+const FOCUS_LABELS: Record<string, string> = {
+  "focus:next-vertical": "Focus card suivante",
+  "focus:previous-vertical": "Focus card précédente",
+  "focus:next-horizontal": "Focus colonne suivante",
+  "focus:previous-horizontal": "Focus colonne précédente",
+  "focus:enter-inside": "Entrer dans la card",
+};
+
+const INSIDE_LABELS: Record<string, string> = {
+  "inside:exit": "Sortir du module",
+  "inside:indent": "Indenter",
+  "inside:outdent": "Désindenter",
+  "inside:insert-after": "Ajouter un item",
+  "inside:toggle": "Basculer l'item",
+  "inside:remove": "Supprimer l'item",
+  "inside:move-up": "Monter l'item",
+  "inside:move-down": "Descendre l'item",
+};
+
+const IGNORE_LABELS: Record<string, { label: string; scope?: string }> = {
+  "no-active-scope": { label: "aucun scope", scope: "global" },
+  "default-prevented": { label: "déjà géré", scope: "global" },
+  "command-center-open": { label: "Command Center ouvert" },
+  "enter-missing-participant": { label: "aucune card active" },
+  "target-outside-scope": { label: "hors scope" },
+  "inside-unhandled": { label: "raccourci inconnu" },
+  "no-action": { label: "non mappé" },
+  "no-scope-handlers": { label: "aucun handler" },
+  "no-handler": { label: "handler manquant" },
+};
+
 const STRUCTURE_SHORTCUT: ShortcutCombo = {
   key: "ù",
   primary: true,
@@ -192,6 +236,27 @@ function describeCombo(event: KeyboardEvent) {
   }
   parts.push(event.key);
   return parts.join("+");
+}
+
+function pushHudAction(event: KeyboardEvent, label: string, scope = "board") {
+  pushKeyboardHudAction({
+    combo: formatKeyboardCombo(event),
+    label,
+    ts: Date.now(),
+    scope,
+    eventTimeStamp: event.timeStamp,
+  });
+}
+
+function pushIgnoredHud(event: KeyboardEvent, reason: string | null) {
+  if (!reason) {
+    return;
+  }
+  const mapped = IGNORE_LABELS[reason];
+  if (!mapped) {
+    return;
+  }
+  pushHudAction(event, `Ignoré (${mapped.label})`, mapped.scope ?? "board");
 }
 
 function matchesScopeTarget(scopeId: string, target: EventTarget | null) {
@@ -484,6 +549,10 @@ export function CommandShortcutRouterProvider({
         })`
       );
       const result = state.executeCommandById(commandId);
+      const label = HUD_LABELS[action];
+      if (label && result !== false) {
+        pushHudAction(event, label);
+      }
       // convention : false = échec explicite, tout le reste = OK
       return result !== false;
       
@@ -551,11 +620,13 @@ export function CommandShortcutRouterProvider({
       if (!scopeId) {
         debugInfo.reason = "no-active-scope";
         flushLog();
+        pushIgnoredHud(event, debugInfo.reason);
         return;
       }
       if (event.defaultPrevented) {
         debugInfo.reason = "default-prevented";
         flushLog();
+        pushIgnoredHud(event, debugInfo.reason);
         return;
       }
       if (
@@ -569,22 +640,26 @@ export function CommandShortcutRouterProvider({
         if (commandState.isOpen) {
           debugInfo.reason = "command-center-open";
           flushLog();
+          pushIgnoredHud(event, debugInfo.reason);
           return;
         }
         if (isEditingContext(event)) {
           debugInfo.reason = "enter-target-text-input";
           flushLog();
+          pushIgnoredHud(event, debugInfo.reason);
           return;
         }
         if (!activeParticipantId) {
           debugInfo.reason = "enter-missing-participant";
           flushLog();
+          pushIgnoredHud(event, debugInfo.reason);
           return;
         }
         console.log("[Board] open via Enter", { cardId: activeParticipantId });
         openCardFromCommand(activeParticipantId, { autoFocus: true });
         debugInfo.action = "board:open-card";
         debugInfo.executed = "yes";
+        pushHudAction(event, "Ouvrir la card");
         flushLog();
         stopEvent(event);
         return;
@@ -593,6 +668,7 @@ export function CommandShortcutRouterProvider({
       if (!matchesScopeTarget(scopeId, event.target) && !allowOutOfScope) {
         debugInfo.reason = "target-outside-scope";
         flushLog();
+        pushIgnoredHud(event, debugInfo.reason);
         return;
       }
   
@@ -602,6 +678,9 @@ export function CommandShortcutRouterProvider({
           debugInfo.action = result.action;
           debugInfo.hasHandler = result.handled;
           debugInfo.executed = result.handled ? "yes" : "no";
+          if (result.handled && INSIDE_LABELS[result.action]) {
+            pushHudAction(event, INSIDE_LABELS[result.action]);
+          }
           flushLog();
           if (result.handled) {
             stopEvent(event);
@@ -609,6 +688,7 @@ export function CommandShortcutRouterProvider({
         } else {
           debugInfo.reason = "inside-unhandled";
           flushLog();
+          pushIgnoredHud(event, debugInfo.reason);
         }
         return;
       }
@@ -616,6 +696,7 @@ export function CommandShortcutRouterProvider({
       if (DELETE_KEYS.has(event.key) && isEditingContext(event)) {
         debugInfo.reason = "delete-target-text-input";
         flushLog();
+        pushIgnoredHud(event, debugInfo.reason);
         return;
       }
   
@@ -624,6 +705,9 @@ export function CommandShortcutRouterProvider({
         debugInfo.action = "focus:exit-inside";
         debugInfo.hasHandler = true;
         debugInfo.executed = exited ? "yes" : "no";
+        if (exited) {
+          pushHudAction(event, "Sortir du module");
+        }
         flushLog();
         if (exited) {
           stopEvent(event);
@@ -636,6 +720,12 @@ export function CommandShortcutRouterProvider({
         debugInfo.action = navigated.action;
         debugInfo.hasHandler = true;
         debugInfo.executed = navigated.handled ? "yes" : "no";
+        if (navigated.handled) {
+          const label = FOCUS_LABELS[navigated.action];
+          if (label) {
+            pushHudAction(event, label);
+          }
+        }
         flushLog();
         if (navigated.handled) {
           stopEvent(event);
@@ -647,6 +737,7 @@ export function CommandShortcutRouterProvider({
       if (!action) {
         debugInfo.reason = "no-action";
         flushLog();
+        pushIgnoredHud(event, debugInfo.reason);
         return;
       }
       debugInfo.action = action;
@@ -680,6 +771,7 @@ export function CommandShortcutRouterProvider({
       if (!handlers) {
         debugInfo.reason = "no-scope-handlers";
         flushLog();
+        pushIgnoredHud(event, debugInfo.reason);
         return;
       }
   
@@ -688,6 +780,7 @@ export function CommandShortcutRouterProvider({
       if (!handler) {
         debugInfo.reason = "no-handler";
         flushLog();
+        pushIgnoredHud(event, debugInfo.reason);
         return;
       }
   
@@ -698,6 +791,12 @@ export function CommandShortcutRouterProvider({
       };
       const handled = handler(context);
       debugInfo.executed = "yes";
+      if (handled !== false) {
+        const label = HUD_LABELS[action];
+        if (label) {
+          pushHudAction(event, label);
+        }
+      }
       flushLog();
       if (handled !== false) {
         stopEvent(event);

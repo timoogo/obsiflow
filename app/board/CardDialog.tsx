@@ -6,8 +6,10 @@ import {
   useCommandScopeShortcuts,
 } from "@/app/shared/command-shortcut.router";
 import { CardActionHandlers } from "@/command/command.types";
+import { formatKeyboardCombo } from "@/lib/keyboard/keyboard-hud";
 import type { BoardDescriptor } from "@/lib/obsiflow/board.identity";
 import { useCommandCenterStore } from "@/store/command-center.store";
+import { pushKeyboardHudAction } from "@/store/keyboard-hud.store";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -38,6 +40,16 @@ import {
 } from "@/components/ui/alert-dialog";
 
 const CARD_DIALOG_SCOPE = "card-dialog-modules";
+
+function pushCardHudAction(event: KeyboardEvent, label: string) {
+  pushKeyboardHudAction({
+    combo: formatKeyboardCombo(event),
+    label,
+    ts: Date.now(),
+    scope: "card",
+    eventTimeStamp: event.timeStamp,
+  });
+}
 
 export type CardDialogProps = {
   open: boolean;
@@ -759,6 +771,10 @@ export function CardDialog({
         event.preventDefault();
         event.stopPropagation();
         requestClose();
+        pushCardHudAction(
+          event,
+          isDirty ? "Fermer (confirm)" : "Fermer la card"
+        );
         return;
       }
       const isSaveCombo =
@@ -770,6 +786,7 @@ export function CardDialog({
         if (!isSaving && isDirty) {
           console.log("[Card] save via Ctrl+S");
           void handleSaveOnly();
+          pushCardHudAction(event, "Sauvegarder la card");
         }
       }
     };
@@ -802,17 +819,20 @@ export function CardDialog({
       event.stopPropagation();
       if (key === "n") {
         setIsConfirmCloseOpen(false);
+        pushCardHudAction(event, "Annuler la fermeture");
         return;
       }
       if (key === "y") {
         setIsConfirmCloseOpen(false);
         onOpenChange(false);
+        pushCardHudAction(event, "Confirmer la fermeture");
         return;
       }
       if (key === "s") {
         if (isSaving || !isDirty) {
           return;
         }
+        pushCardHudAction(event, "Sauvegarder et fermer");
         void (async () => {
           const success = await saveCard();
           if (success) {

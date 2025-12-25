@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { CommandBubble } from "@/components/CommandBubble";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -334,7 +333,6 @@ export default function HomePageClient({ workspaces }: HomePageClientProps) {
         </div>
       </div>
       </main>
-      <CommandBubble />
       <BoardPickerDialog open={isBoardPickerOpen} onOpenChange={setIsBoardPickerOpen} boards={boards} />
       <NewWorkspaceWizardDialog
         open={isWorkspaceDialogOpen}

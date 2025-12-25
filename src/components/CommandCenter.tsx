@@ -19,6 +19,8 @@ import { useCommandCenterStore } from "@/store/command-center.store";
 import { Eye, Link2, Plus, Search } from "lucide-react";
 import { openCardFromCommand } from "@/command/command.board.helpers";
 import { logToExternal } from "@/lib/logging/external-logger";
+import { formatKeyboardCombo } from "@/lib/keyboard/keyboard-hud";
+import { pushKeyboardHudAction } from "@/store/keyboard-hud.store";
 
 const SCOPE_ORDER: CommandScope[] = ["card", "board", "global"];
 const SCOPE_LABELS: Record<CommandScope, string> = {
@@ -182,6 +184,13 @@ function CommandCenter() {
 
       event.preventDefault();
       toggle();
+      pushKeyboardHudAction({
+        combo: formatKeyboardCombo(event),
+        label: "Ouvrir le Command Center",
+        ts: Date.now(),
+        scope: "global",
+        eventTimeStamp: event.timeStamp,
+      });
     };
 
     window.addEventListener("keydown", handleKeyDown);

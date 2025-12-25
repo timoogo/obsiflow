@@ -4,10 +4,10 @@
 
   import { ThemeToggle } from "@/components/theme-toggle";
   import { CommandCenter } from "@/components/CommandCenter";
+  import { KeyboardHud } from "@/components/KeyboardHud";
   import { AppProviders } from "./AppProviders";
 
   import "./globals.css";
-import { CommandBubble } from "@/components/CommandBubble";
 
   const geistSans = Geist({
     variable: "--font-geist-sans",
@@ -63,7 +63,7 @@ import { CommandBubble } from "@/components/CommandBubble";
             </div>
   
             <CommandCenter />
-            <CommandBubble />
+            <KeyboardHud />
             {children}
           </AppProviders>
         </body>
