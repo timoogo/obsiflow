@@ -2,7 +2,12 @@ import type { BoardDTO } from "@/lib/vault/types";
 
 export type Card = BoardDTO["cards"][string];
 
-export type ModuleKind = "checklist" | "textarea" | "fileContext" | "notesGroup";
+export type ModuleKind =
+  | "checklist"
+  | "textarea"
+  | "fileContext"
+  | "notesGroup"
+  | "date";
 
 export type ChecklistItem = {
   id: string;
@@ -49,6 +54,30 @@ export type FileContextModule = {
   };
 };
 
+export type DateType = "due" | "milestone" | "scheduled" | "range";
+
+export type DateModuleConfig =
+  | {
+      dateType: "range";
+      from?: string;
+      to?: string;
+      label?: string;
+    }
+  | {
+      dateType: "due" | "milestone" | "scheduled";
+      date?: string;
+      time?: string;
+      label?: string;
+    };
+
+export type DateModule = {
+  id: string;
+  kind: "date";
+  section: string;
+  children?: Module[];
+  config: DateModuleConfig;
+};
+
 export type NotesGroupModule = {
   id: string;
   kind: "notesGroup";
@@ -61,6 +90,7 @@ export type Module =
   | ChecklistModule
   | TextareaModule
   | FileContextModule
+  | DateModule
   | NotesGroupModule;
 
 export type SerializedModule = {
@@ -81,6 +111,7 @@ export const DEFAULT_SECTION_BY_KIND: Record<ModuleKind, string> = {
   textarea: "Notes",
   fileContext: "Contextes Fichiers",
   notesGroup: "Notes",
+  date: "Dates",
 };
 
 export const MODULE_TYPE_LABELS: Record<ModuleKind, string> = {
@@ -88,6 +119,7 @@ export const MODULE_TYPE_LABELS: Record<ModuleKind, string> = {
   textarea: "Textarea",
   fileContext: "Contexte fichier",
   notesGroup: "Bloc composé",
+  date: "Date",
 };
 
 export const HEADING_REGEX = /^##\s+(.+)$/;
@@ -295,12 +327,31 @@ export function renderContextFileSections(files: FileContextEntry[]): string[] {
     .filter((section): section is string => Boolean(section));
 }
 
+const DATE_TYPE_LABELS: Record<DateType, string> = {
+  due: "Échéance",
+  milestone: "Jalon",
+  scheduled: "Planifié",
+  range: "Période",
+};
+
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function formatIsoDateForDisplay(value?: string): string {
+  if (!value || !ISO_DATE_REGEX.test(value)) {
+    return value ?? "";
+  }
+  const [year, month, day] = value.split("-");
+  return [day, month, year].join("/");
+}
+
 export function isModuleKind(value: unknown): value is ModuleKind {
   return (
     value === "checklist" ||
     value === "textarea" ||
     value === "fileContext" ||
-    value === "notesGroup"
+    value === "notesGroup" ||
+    value === "date"
   );
 }
 
@@ -370,6 +421,7 @@ function normalizeModuleConfig(
   | ChecklistModule["config"]
   | TextareaModule["config"]
   | FileContextModule["config"]
+  | DateModule["config"]
   | NotesGroupModule["config"] {
   if (kind === "checklist") {
     return {
@@ -390,6 +442,53 @@ function normalizeModuleConfig(
     return {
       files: normalizeFileContextEntries(filesRaw),
     } satisfies FileContextModule["config"];
+  }
+  if (kind === "date") {
+    const rawDateType = (rawConfig as { dateType?: unknown }).dateType;
+    const dateType: DateType =
+      rawDateType === "due" ||
+      rawDateType === "milestone" ||
+      rawDateType === "scheduled" ||
+      rawDateType === "range"
+        ? rawDateType
+        : "due";
+    const rawLabel = (rawConfig as { label?: unknown }).label;
+    const label =
+      typeof rawLabel === "string" && rawLabel.trim().length > 0
+        ? rawLabel.trim()
+        : undefined;
+
+    if (dateType === "range") {
+      const rawFrom = (rawConfig as { from?: unknown }).from;
+      const rawTo = (rawConfig as { to?: unknown }).to;
+      const from = typeof rawFrom === "string" && ISO_DATE_REGEX.test(rawFrom)
+        ? rawFrom
+        : undefined;
+      const to = typeof rawTo === "string" && ISO_DATE_REGEX.test(rawTo)
+        ? rawTo
+        : undefined;
+      return {
+        dateType,
+        from,
+        to,
+        ...(label ? { label } : {}),
+      } satisfies DateModule["config"];
+    }
+
+    const rawDate = (rawConfig as { date?: unknown }).date;
+    const rawTime = (rawConfig as { time?: unknown }).time;
+    const date = typeof rawDate === "string" && ISO_DATE_REGEX.test(rawDate)
+      ? rawDate
+      : undefined;
+    const time = typeof rawTime === "string" && TIME_REGEX.test(rawTime)
+      ? rawTime
+      : undefined;
+    return {
+      dateType,
+      date,
+      ...(time ? { time } : {}),
+      ...(label ? { label } : {}),
+    } satisfies DateModule["config"];
   }
   return {} satisfies NotesGroupModule["config"];
 }
@@ -439,6 +538,16 @@ export function normalizeModuleFromYaml(raw: unknown): Module {
     };
   }
   if (kind === "fileContext") {
+    const config = normalizeModuleConfig(kind, rawConfig);
+    return {
+      id,
+      kind,
+      section,
+      config,
+      children: baseChildren.map((child) => normalizeModuleFromYaml(child)),
+    };
+  }
+  if (kind === "date") {
     const config = normalizeModuleConfig(kind, rawConfig);
     return {
       id,
@@ -584,6 +693,26 @@ export function serializeModulesForYaml(modules: Module[]): SerializedModule[] {
       base.config = {
         files,
       };
+    } else if (module.kind === "date") {
+      const label =
+        typeof module.config.label === "string"
+          ? module.config.label.trim()
+          : "";
+      if (module.config.dateType === "range") {
+        base.config = {
+          dateType: module.config.dateType,
+          from: module.config.from,
+          to: module.config.to,
+          ...(label ? { label } : {}),
+        };
+      } else {
+        base.config = {
+          dateType: module.config.dateType,
+          date: module.config.date,
+          ...(module.config.time ? { time: module.config.time } : {}),
+          ...(label ? { label } : {}),
+        };
+      }
     }
 
     if (module.children?.length) {
@@ -613,6 +742,27 @@ export function renderModulesToMarkdown(modules: Module[]): string {
       } else if (module.kind === "textarea") {
         const content = renderTextareaMarkdown(module.config.content);
         if (content) parts.push(content);
+      } else if (module.kind === "date") {
+        const label =
+          typeof module.config.label === "string"
+            ? module.config.label.trim()
+            : "";
+        const lines: string[] = [
+          `- Type : ${DATE_TYPE_LABELS[module.config.dateType] ?? module.config.dateType}`,
+        ];
+        if (module.config.dateType === "range") {
+          lines.push(`- Début : ${formatIsoDateForDisplay(module.config.from)}`);
+          lines.push(`- Fin : ${formatIsoDateForDisplay(module.config.to)}`);
+        } else {
+          lines.push(`- Date : ${formatIsoDateForDisplay(module.config.date)}`);
+          if (module.config.time) {
+            lines.push(`- Heure : ${module.config.time}`);
+          }
+        }
+        if (label) {
+          lines.push(`- Nom : ${label}`);
+        }
+        parts.push(lines.join("\n"));
       }
     }
 
@@ -660,6 +810,18 @@ export function createFileContextModule(
     kind: "fileContext",
     section,
     config: { files },
+  };
+}
+
+export function createDateModule(
+  config: DateModuleConfig,
+  section = DEFAULT_SECTION_BY_KIND.date,
+): DateModule {
+  return {
+    id: generateId(),
+    kind: "date",
+    section,
+    config,
   };
 }
 

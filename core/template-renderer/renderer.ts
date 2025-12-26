@@ -9,7 +9,13 @@ import type {
   TemplateVariableDefinition,
 } from "./types";
 
-const BOARD_MODULE_KIND_VALUES = ["checklist", "textarea", "fileContext", "notesGroup"] as const;
+const BOARD_MODULE_KIND_VALUES = [
+  "checklist",
+  "textarea",
+  "fileContext",
+  "notesGroup",
+  "date",
+] as const;
 type BoardModuleKind = (typeof BOARD_MODULE_KIND_VALUES)[number];
 const BOARD_MODULE_KIND_SET = new Set<string>(BOARD_MODULE_KIND_VALUES);
 const BOARD_SECTION_DEFAULTS: Record<BoardModuleKind, string> = {
@@ -17,6 +23,7 @@ const BOARD_SECTION_DEFAULTS: Record<BoardModuleKind, string> = {
   textarea: "Notes",
   fileContext: "Contextes Fichiers",
   notesGroup: "Notes",
+  date: "Dates",
 };
 
 function coerceValue(value: unknown, type: TemplateVariableDefinition["type"]) {

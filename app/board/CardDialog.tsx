@@ -118,6 +118,7 @@ export function CardDialog({
     handleAddTextareaModule,
     handleAddFileContextModule,
     handleAddMeetingNotesModule,
+    handleAddDateModule,
     handleChecklistAddItem,
     handleChecklistInsertAfter,
     handleChecklistInsertChild,
@@ -425,6 +426,25 @@ export function CardDialog({
     setActiveParticipant,
     setActiveScope,
   ]);
+
+  const addDateModule = useCallback(
+    (config: Parameters<typeof handleAddDateModule>[0]) => {
+      const newId = handleAddDateModule(config);
+      if (newId) {
+        keepModuleAlive(newId);
+        exitInside();
+        setActiveScope(CARD_DIALOG_SCOPE);
+        setActiveParticipant(CARD_DIALOG_SCOPE, newId);
+      }
+    },
+    [
+      exitInside,
+      handleAddDateModule,
+      keepModuleAlive,
+      setActiveParticipant,
+      setActiveScope,
+    ]
+  );
 
   const {
     disabled,
@@ -1087,6 +1107,7 @@ export function CardDialog({
                     onAddMeetingNotes={addMeetingNotesModule}
                     onAddTextarea={addTextareaModule}
                     onAddFileContext={addFileContextModule}
+                    onAddDate={addDateModule}
                     metadataPreview={metadataPreview}
                     onSaveTemplate={card ? openSaveTemplateDialog : undefined}
                     onModuleSectionChange={handleModuleSectionChange}
