@@ -11,6 +11,7 @@ type UseCardSavingParams = {
   descriptor: BoardDescriptor | null;
   title: string;
   modules: Module[];
+  metadataOverride?: Record<string, unknown>;
   onSaved?: () => Promise<void> | void;
 };
 
@@ -19,6 +20,7 @@ export function useCardSaving({
   descriptor,
   title,
   modules,
+  metadataOverride,
   onSaved,
 }: UseCardSavingParams) {
   const [isSaving, setIsSaving] = useState(false);
@@ -33,25 +35,37 @@ export function useCardSaving({
 
   const metadataPreview = useMemo(() => {
     if (!card) return "{}";
-    const base = { ...(card.yaml ?? {}) } as Record<string, unknown>;
+    const base = {
+      ...(metadataOverride ?? (card.yaml ?? {})),
+    } as Record<string, unknown>;
     base.modules = serializeModulesForYaml(modules);
     try {
       return JSON.stringify(base, null, 2);
     } catch {
       return String(base);
     }
-  }, [card, modules]);
+  }, [card, metadataOverride, modules]);
 
   const disabled = !card || !descriptor || isSaving;
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(async (overrides?: {
+    modules?: Module[];
+    metadata?: Record<string, unknown>;
+  }) => {
     if (!card || !descriptor) return false;
     setIsSaving(true);
     setError(null);
     try {
+      const modulesToSave = overrides?.modules ?? modules;
+      const markdown =
+        modulesToSave.length === 0
+          ? (card?.content ?? "").trim()
+          : renderModulesToMarkdown(modulesToSave);
+      const metadataBase =
+        overrides?.metadata ?? metadataOverride ?? (card.yaml ?? {});
       const metadata = {
-        ...(card.yaml ?? {}),
-        modules: serializeModulesForYaml(modules),
+        ...metadataBase,
+        modules: serializeModulesForYaml(modulesToSave),
       };
 
       const response = await fetch("/api/cards/update", {
@@ -64,7 +78,7 @@ export function useCardSaving({
           slug: descriptor.slug,
           path: card.path,
           title,
-          content: finalMarkdown,
+          content: markdown,
           metadata,
         }),
       });
@@ -82,7 +96,7 @@ export function useCardSaving({
     } finally {
       setIsSaving(false);
     }
-  }, [card, descriptor, finalMarkdown, modules, onSaved, title]);
+  }, [card, descriptor, metadataOverride, modules, onSaved, title]);
 
   const handleSaveTemplate = useCallback(
     async ({ label, description }: { label: string; description?: string }) => {

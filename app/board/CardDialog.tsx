@@ -14,20 +14,36 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Card,
+  ChecklistItem,
   ChecklistModule,
   Module,
+  generateId,
   parseModulesFromCard,
   serializeModulesForYaml,
   sanitizeModules,
 } from "./card-modules.logic";
 import { ActionsPanel } from "./CardDialog.ActionsPanel";
+import { DatesPanel } from "./CardDialog.DatesPanel";
 import { ModulesPanel } from "./CardDialog.ModulesPanel";
 import { findChecklistNeighborIds } from "./checklist.tree";
+import { updateChecklistItemLabel } from "./checklist.tree";
+import { updateModuleTree } from "./card-modules.tree";
 import { SaveTemplateDialog } from "./SaveTemplateDialog";
 import { useCardModules } from "./useCardModules";
 import { useCardSaving } from "./useCardSaving";
 import { useModulesStructureController } from "./useModulesStructureController";
 import { useModuleAutoCleanup } from "./useModuleAutoCleanup";
+import { DateDialog } from "./DateDialog";
+import type { DateDialogValue, DateType } from "./DateDialog";
+import {
+  type CardDates,
+  type DateAnnotation,
+  getYamlDateAnnotations,
+  getYamlDates,
+  setYamlDateAnnotations,
+  setYamlDates,
+} from "./date-model";
+import { replaceDateTokenAtIndex } from "./date-tokens";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -40,6 +56,29 @@ import {
 } from "@/components/ui/alert-dialog";
 
 const CARD_DIALOG_SCOPE = "card-dialog-modules";
+
+type DateDialogState = {
+  open: boolean;
+  title?: string;
+  description?: string;
+  initialValue?: DateDialogValue;
+  onSubmit?: (value: DateDialogValue) => void;
+  onDelete?: () => void;
+};
+
+type InlineDateTarget = {
+  moduleId: string;
+  itemId?: string;
+  field: "checklist" | "textarea";
+  tokenIndex: number;
+  tokenId?: string;
+};
+
+type PendingInlineDate = {
+  key: string;
+  target: InlineDateTarget;
+  value: DateDialogValue;
+};
 
 function pushCardHudAction(event: KeyboardEvent, label: string) {
   pushKeyboardHudAction({
@@ -79,6 +118,16 @@ export function CardDialog({
   const [title, setTitle] = useState<string>(
     typeof card?.yaml?.title === "string" ? card.yaml.title : ""
   );
+  const [yamlDraft, setYamlDraft] = useState<Record<string, unknown>>(() => {
+    const base = (card?.yaml ?? {}) as Record<string, unknown>;
+    const next = { ...base };
+    delete (next as { modules?: unknown }).modules;
+    return next;
+  });
+  const [dateDialogState, setDateDialogState] = useState<DateDialogState>({
+    open: false,
+  });
+  const [pendingInlineDates, setPendingInlineDates] = useState<PendingInlineDate[]>([]);
   const [showMetadata, setShowMetadata] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [isSaveTemplateDialogOpen, setIsSaveTemplateDialogOpen] =
@@ -118,7 +167,6 @@ export function CardDialog({
     handleAddTextareaModule,
     handleAddFileContextModule,
     handleAddMeetingNotesModule,
-    handleAddDateModule,
     handleChecklistAddItem,
     handleChecklistInsertAfter,
     handleChecklistInsertChild,
@@ -137,6 +185,40 @@ export function CardDialog({
     handleModuleDragEnd,
   } = useCardModules();
 
+  const stripModulesFromYaml = useCallback((yaml: Record<string, unknown>) => {
+    const next = { ...yaml };
+    delete (next as { modules?: unknown }).modules;
+    return next;
+  }, []);
+
+  const cardDates = useMemo(() => getYamlDates(yamlDraft), [yamlDraft]);
+  const dateAnnotations = useMemo(
+    () => getYamlDateAnnotations(yamlDraft),
+    [yamlDraft]
+  );
+
+  const updateCardDates = useCallback(
+    (updater: (current: CardDates) => CardDates) => {
+      setYamlDraft((prev) => {
+        const current = getYamlDates(prev);
+        const nextDates = updater(current);
+        return setYamlDates(prev, nextDates);
+      });
+    },
+    []
+  );
+
+  const updateDateAnnotations = useCallback(
+    (updater: (current: Record<string, DateAnnotation>) => Record<string, DateAnnotation>) => {
+      setYamlDraft((prev) => {
+        const current = getYamlDateAnnotations(prev);
+        const nextDates = updater(current);
+        return setYamlDateAnnotations(prev, nextDates);
+      });
+    },
+    []
+  );
+
   const requestChecklistItemFocus = useCallback(
     (moduleId: string, itemId: string) => {
       setChecklistFocusRequest({ moduleId, itemId, nonce: Date.now() });
@@ -149,7 +231,8 @@ export function CardDialog({
     cardId: string | null;
     title: string;
     modulesSerialized: string;
-  }>({ cardId: null, title: "", modulesSerialized: "[]" });
+    yamlSerialized: string;
+  }>({ cardId: null, title: "", modulesSerialized: "[]", yamlSerialized: "{}" });
 
   const registerModuleRef = useCallback(
     (moduleId: string, node: HTMLDivElement | null) => {
@@ -427,24 +510,6 @@ export function CardDialog({
     setActiveScope,
   ]);
 
-  const addDateModule = useCallback(
-    (config: Parameters<typeof handleAddDateModule>[0]) => {
-      const newId = handleAddDateModule(config);
-      if (newId) {
-        keepModuleAlive(newId);
-        exitInside();
-        setActiveScope(CARD_DIALOG_SCOPE);
-        setActiveParticipant(CARD_DIALOG_SCOPE, newId);
-      }
-    },
-    [
-      exitInside,
-      handleAddDateModule,
-      keepModuleAlive,
-      setActiveParticipant,
-      setActiveScope,
-    ]
-  );
 
   const {
     disabled,
@@ -460,6 +525,7 @@ export function CardDialog({
     descriptor,
     title,
     modules,
+    metadataOverride: yamlDraft,
     onSaved,
   });
 
@@ -474,9 +540,174 @@ export function CardDialog({
     if (snapshot.title !== title) {
       return true;
     }
+    if (pendingInlineDates.length > 0) {
+      return true;
+    }
     const currentSerialized = JSON.stringify(serializeModulesForYaml(modules));
-    return currentSerialized !== snapshot.modulesSerialized;
-  }, [card, modules, title]);
+    if (currentSerialized !== snapshot.modulesSerialized) {
+      return true;
+    }
+    const currentYaml = JSON.stringify(stripModulesFromYaml(yamlDraft));
+    return currentYaml !== snapshot.yamlSerialized;
+  }, [
+    card,
+    modules,
+    pendingInlineDates.length,
+    stripModulesFromYaml,
+    title,
+    yamlDraft,
+  ]);
+
+  const openDateDialog = useCallback(
+    (state: Omit<DateDialogState, "open">) => {
+      setDateDialogState({ ...state, open: true });
+    },
+    []
+  );
+
+  const closeDateDialog = useCallback(() => {
+    setDateDialogState((prev) => ({ ...prev, open: false }));
+  }, []);
+
+  const handleDateDialogSubmit = useCallback(
+    (value: DateDialogValue) => {
+      dateDialogState.onSubmit?.(value);
+      setDateDialogState((prev) => ({ ...prev, open: false }));
+    },
+    [dateDialogState.onSubmit]
+  );
+
+  const handleDateDialogDelete = useCallback(() => {
+    dateDialogState.onDelete?.();
+    setDateDialogState((prev) => ({ ...prev, open: false }));
+  }, [dateDialogState.onDelete]);
+
+  const upsertPendingInlineDate = useCallback(
+    (target: InlineDateTarget, value: DateDialogValue) => {
+      const key = `${target.field}:${target.moduleId}:${target.itemId ?? ""}:${
+        target.tokenIndex
+      }`;
+      setPendingInlineDates((prev) => {
+        const next = [...prev];
+        const index = next.findIndex((entry) => entry.key === key);
+        const payload: PendingInlineDate = { key, target, value };
+        if (index >= 0) {
+          next[index] = payload;
+        } else {
+          next.push(payload);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const buildAnnotationFromDialog = useCallback(
+    (value: DateDialogValue, existing?: DateAnnotation): DateAnnotation => {
+      const now = new Date().toISOString();
+      const base: DateAnnotation = {
+        type: value.dateType,
+        ...(value.label ? { label: value.label } : {}),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      if (value.dateType === "range") {
+        return {
+          ...base,
+          from: value.from,
+          to: value.to,
+        };
+      }
+      return {
+        ...base,
+        date: value.date,
+        ...(value.time ? { time: value.time } : {}),
+      };
+    },
+    []
+  );
+
+  const applyGlobalDateChange = useCallback(
+    (
+      value: DateDialogValue,
+      origin?: { type: DateType; index?: number }
+    ) => {
+      updateCardDates((current) => {
+        const next: CardDates = {
+          due: current.due,
+          milestones: [...current.milestones],
+          scheduled: [...current.scheduled],
+          ranges: [...current.ranges],
+        };
+
+        if (origin && origin.type !== value.dateType) {
+          if (origin.type === "due") {
+            next.due = undefined;
+          } else if (origin.type === "milestone" && origin.index !== undefined) {
+            next.milestones.splice(origin.index, 1);
+          } else if (origin.type === "scheduled" && origin.index !== undefined) {
+            next.scheduled.splice(origin.index, 1);
+          } else if (origin.type === "range" && origin.index !== undefined) {
+            next.ranges.splice(origin.index, 1);
+          }
+        }
+
+        if (value.dateType === "range") {
+          const entry = {
+            from: value.from ?? "",
+            to: value.to ?? "",
+            ...(value.label ? { label: value.label } : {}),
+          };
+          if (origin?.type === "range" && origin.index !== undefined) {
+            next.ranges[origin.index] = entry;
+            return next;
+          }
+          if (origin?.type === "range") {
+            next.ranges = next.ranges.filter((_, index) => index !== origin.index);
+          }
+          next.ranges.push(entry);
+        } else if (value.dateType === "due") {
+          const entry = {
+            date: value.date ?? "",
+            ...(value.time ? { time: value.time } : {}),
+            ...(value.label ? { label: value.label } : {}),
+          };
+          next.due = entry;
+        } else if (value.dateType === "milestone") {
+          const entry = {
+            date: value.date ?? "",
+            ...(value.time ? { time: value.time } : {}),
+            ...(value.label ? { label: value.label } : {}),
+          };
+          if (origin?.type === "milestone" && origin.index !== undefined) {
+            next.milestones[origin.index] = entry;
+            return next;
+          }
+          if (origin?.type === "milestone") {
+            next.milestones = next.milestones.filter((_, index) => index !== origin.index);
+          }
+          next.milestones.push(entry);
+        } else if (value.dateType === "scheduled") {
+          const entry = {
+            date: value.date ?? "",
+            ...(value.time ? { time: value.time } : {}),
+            ...(value.label ? { label: value.label } : {}),
+          };
+          if (origin?.type === "scheduled" && origin.index !== undefined) {
+            next.scheduled[origin.index] = entry;
+            return next;
+          }
+          if (origin?.type === "scheduled") {
+            next.scheduled = next.scheduled.filter((_, index) => index !== origin.index);
+          }
+          next.scheduled.push(entry);
+        }
+
+        return next;
+      });
+    },
+    [updateCardDates]
+  );
 
   const handleChecklistCommandInsertAfter = useCallback(() => {
     if (!activeChecklistItem || disabled) return;
@@ -537,6 +768,271 @@ export function CardDialog({
     setActiveChecklistItem,
   ]);
 
+  const handleAddGlobalDate = useCallback(
+    (type: DateType) => {
+      openDateDialog({
+        title: "Ajouter une date",
+        initialValue: { dateType: type },
+        onSubmit: (value) => applyGlobalDateChange(value),
+      });
+    },
+    [applyGlobalDateChange, openDateDialog]
+  );
+
+  const handleDeleteGlobalDate = useCallback(
+    (type: DateType, index?: number) => {
+      updateCardDates((current) => {
+        const next: CardDates = {
+          due: current.due,
+          milestones: [...current.milestones],
+          scheduled: [...current.scheduled],
+          ranges: [...current.ranges],
+        };
+        if (type === "due") {
+          next.due = undefined;
+        } else if (type === "milestone" && index !== undefined) {
+          next.milestones.splice(index, 1);
+        } else if (type === "scheduled" && index !== undefined) {
+          next.scheduled.splice(index, 1);
+        } else if (type === "range" && index !== undefined) {
+          next.ranges.splice(index, 1);
+        }
+        return next;
+      });
+    },
+    [updateCardDates]
+  );
+
+  const handleEditGlobalDate = useCallback(
+    (type: DateType, index?: number) => {
+      let initialValue: DateDialogValue | undefined;
+      if (type === "due" && cardDates.due) {
+        initialValue = {
+          dateType: "due",
+          date: cardDates.due.date,
+          time: cardDates.due.time,
+          label: cardDates.due.label,
+        };
+      } else if (type === "milestone" && index !== undefined) {
+        const entry = cardDates.milestones[index];
+        if (entry) {
+          initialValue = {
+            dateType: "milestone",
+            date: entry.date,
+            time: entry.time,
+            label: entry.label,
+          };
+        }
+      } else if (type === "scheduled" && index !== undefined) {
+        const entry = cardDates.scheduled[index];
+        if (entry) {
+          initialValue = {
+            dateType: "scheduled",
+            date: entry.date,
+            time: entry.time,
+            label: entry.label,
+          };
+        }
+      } else if (type === "range" && index !== undefined) {
+        const entry = cardDates.ranges[index];
+        if (entry) {
+          initialValue = {
+            dateType: "range",
+            from: entry.from,
+            to: entry.to,
+            label: entry.label,
+          };
+        }
+      }
+
+      openDateDialog({
+        title: "Modifier la date",
+        initialValue,
+        onSubmit: (value) =>
+          applyGlobalDateChange(value, { type, index }),
+        onDelete: () => handleDeleteGlobalDate(type, index),
+      });
+    },
+    [applyGlobalDateChange, cardDates, handleDeleteGlobalDate, openDateDialog]
+  );
+
+  const handleDateTokenClick = useCallback(
+    (target: InlineDateTarget) => {
+      if (target.tokenId) {
+        const existing = dateAnnotations[target.tokenId];
+        openDateDialog({
+          title: existing ? "Modifier la date" : "Créer la date",
+          initialValue: existing
+            ? {
+                dateType: existing.type,
+                date: existing.date,
+                time: existing.time,
+                from: existing.from,
+                to: existing.to,
+                label: existing.label,
+              }
+            : { dateType: "due" },
+          onSubmit: (value) => {
+            updateDateAnnotations((current) => {
+              const next = { ...current };
+              next[target.tokenId!] = buildAnnotationFromDialog(value, existing);
+              return next;
+            });
+          },
+          onDelete: existing
+            ? () =>
+                updateDateAnnotations((current) => {
+                  const next = { ...current };
+                  delete next[target.tokenId!];
+                  return next;
+                })
+            : undefined,
+        });
+        return;
+      }
+
+      const key = `${target.field}:${target.moduleId}:${target.itemId ?? ""}:${
+        target.tokenIndex
+      }`;
+      const pending = pendingInlineDates.find((entry) => entry.key === key);
+      openDateDialog({
+        title: "Créer la date",
+        initialValue: pending?.value ?? { dateType: "due" },
+        onSubmit: (value) => upsertPendingInlineDate(target, value),
+      });
+    },
+    [
+      buildAnnotationFromDialog,
+      dateAnnotations,
+      openDateDialog,
+      pendingInlineDates,
+      updateDateAnnotations,
+      upsertPendingInlineDate,
+    ]
+  );
+
+  const replaceDateTokenInModules = useCallback(
+    (currentModules: Module[], target: InlineDateTarget, id: string) => {
+      let replaced = false;
+      const findChecklistItem = (
+        items: ChecklistItem[],
+        itemId: string
+      ): ChecklistItem | null => {
+        for (const item of items) {
+          if (item.id === itemId) {
+            return item;
+          }
+          if (item.children?.length) {
+            const child = findChecklistItem(item.children, itemId);
+            if (child) {
+              return child;
+            }
+          }
+        }
+        return null;
+      };
+      const result = updateModuleTree(currentModules, target.moduleId, (module) => {
+        if (target.field === "textarea" && module.kind === "textarea") {
+          const replacement = replaceDateTokenAtIndex(
+            module.config.content,
+            target.tokenIndex,
+            id,
+            { unresolvedOnly: true }
+          );
+          if (!replacement.replaced) {
+            return module;
+          }
+          replaced = true;
+          return {
+            ...module,
+            config: { content: replacement.nextText },
+          };
+        }
+        if (target.field === "checklist" && module.kind === "checklist" && target.itemId) {
+          const targetItem = findChecklistItem(module.config.items, target.itemId);
+          if (!targetItem) {
+            return module;
+          }
+          const replacement = replaceDateTokenAtIndex(
+            targetItem.label,
+            target.tokenIndex,
+            id,
+            { unresolvedOnly: true }
+          );
+          if (!replacement.replaced) {
+            return module;
+          }
+          const update = updateChecklistItemLabel(
+            module.config.items,
+            target.itemId,
+            replacement.nextText
+          );
+          if (!update.changed) {
+            return module;
+          }
+          replaced = true;
+          return {
+            ...module,
+            config: { items: update.items },
+            ...(module.draft !== undefined ? { draft: module.draft } : {}),
+          };
+        }
+        return module;
+      });
+
+      return { modules: result.modules, replaced };
+    },
+    [updateChecklistItemLabel, updateModuleTree]
+  );
+
+  const applyPendingInlineDateCreations = useCallback(
+    (currentModules: Module[], currentYaml: Record<string, unknown>) => {
+      if (pendingInlineDates.length === 0) {
+        return {
+          modules: currentModules,
+          yaml: currentYaml,
+          applied: false,
+        };
+      }
+      let nextModules = currentModules;
+      const annotations = getYamlDateAnnotations(currentYaml);
+      let changed = false;
+
+      pendingInlineDates.forEach((pending) => {
+        const id = generateId();
+        const result = replaceDateTokenInModules(nextModules, pending.target, id);
+        if (!result.replaced) {
+          return;
+        }
+        nextModules = result.modules;
+        annotations[id] = buildAnnotationFromDialog(pending.value, {
+          type: pending.value.dateType,
+          createdAt: new Date().toISOString(),
+        });
+        changed = true;
+      });
+
+      if (!changed) {
+        return {
+          modules: nextModules,
+          yaml: currentYaml,
+          applied: false,
+        };
+      }
+
+      const nextYaml = setYamlDateAnnotations(currentYaml, annotations);
+      return { modules: nextModules, yaml: nextYaml, applied: true };
+    },
+    [
+      buildAnnotationFromDialog,
+      generateId,
+      getYamlDateAnnotations,
+      pendingInlineDates,
+      replaceDateTokenInModules,
+      setYamlDateAnnotations,
+    ]
+  );
+
   useEffect(() => {
     const setScope = setActiveScopeRef.current;
     const setParticipant = setActiveParticipantRef.current;
@@ -546,11 +1042,14 @@ export function CardDialog({
     if (!card) {
       setTitle("");
       setIsEditingTitle(false);
+      setYamlDraft({});
+      setPendingInlineDates([]);
       setModules([]);
       savedSnapshotRef.current = {
         cardId: null,
         title: "",
         modulesSerialized: "[]",
+        yamlSerialized: "{}",
       };
       setScope(CARD_DIALOG_SCOPE);
       setParticipant(CARD_DIALOG_SCOPE, null);
@@ -569,6 +1068,8 @@ export function CardDialog({
 
     setTitle((prev) => (prev === nextTitle ? prev : nextTitle));
     setIsEditingTitle(false);
+    setYamlDraft(stripModulesFromYaml((card.yaml ?? {}) as Record<string, unknown>));
+    setPendingInlineDates([]);
 
     // Modules
     const parsedModules = sanitizeModules(parseModulesFromCard(card));
@@ -577,6 +1078,9 @@ export function CardDialog({
       cardId: card.id,
       title: nextTitle,
       modulesSerialized: JSON.stringify(serializeModulesForYaml(parsedModules)),
+      yamlSerialized: JSON.stringify(
+        stripModulesFromYaml((card.yaml ?? {}) as Record<string, unknown>)
+      ),
     };
 
     // Focus & scopes
@@ -698,37 +1202,78 @@ export function CardDialog({
     open,
   ]);
 
-  const finalizeSaveSnapshot = useCallback(() => {
+  const finalizeSaveSnapshot = useCallback(
+    (modulesOverride?: Module[], yamlOverride?: Record<string, unknown>) => {
     if (!card) {
       return;
     }
+    const modulesForSnapshot = modulesOverride ?? modules;
+    const yamlForSnapshot = yamlOverride ?? yamlDraft;
     savedSnapshotRef.current = {
       cardId: card.id,
       title,
-      modulesSerialized: JSON.stringify(serializeModulesForYaml(modules)),
+      modulesSerialized: JSON.stringify(
+        serializeModulesForYaml(modulesForSnapshot)
+      ),
+      yamlSerialized: JSON.stringify(stripModulesFromYaml(yamlForSnapshot)),
     };
-  }, [card, modules, title]);
+  }, [card, modules, stripModulesFromYaml, title, yamlDraft]);
 
   const handleSave = useCallback(async () => {
     if (isSaving || !isDirty) {
       return;
     }
-    const success = await saveCard();
+    const prepared = applyPendingInlineDateCreations(modules, yamlDraft);
+    const success = await saveCard({
+      modules: prepared.modules,
+      metadata: prepared.yaml,
+    });
     if (success) {
-      finalizeSaveSnapshot();
+      if (prepared.applied) {
+        setModules(prepared.modules);
+        setYamlDraft(prepared.yaml);
+        setPendingInlineDates([]);
+      }
+      finalizeSaveSnapshot(prepared.modules, prepared.yaml);
       onOpenChange(false);
     }
-  }, [finalizeSaveSnapshot, isDirty, isSaving, onOpenChange, saveCard]);
+  }, [
+    applyPendingInlineDateCreations,
+    finalizeSaveSnapshot,
+    isDirty,
+    isSaving,
+    modules,
+    onOpenChange,
+    saveCard,
+    yamlDraft,
+  ]);
 
   const handleSaveOnly = useCallback(async () => {
     if (isSaving || !isDirty) {
       return;
     }
-    const success = await saveCard();
+    const prepared = applyPendingInlineDateCreations(modules, yamlDraft);
+    const success = await saveCard({
+      modules: prepared.modules,
+      metadata: prepared.yaml,
+    });
     if (success) {
-      finalizeSaveSnapshot();
+      if (prepared.applied) {
+        setModules(prepared.modules);
+        setYamlDraft(prepared.yaml);
+        setPendingInlineDates([]);
+      }
+      finalizeSaveSnapshot(prepared.modules, prepared.yaml);
     }
-  }, [finalizeSaveSnapshot, isDirty, isSaving, saveCard]);
+  }, [
+    applyPendingInlineDateCreations,
+    finalizeSaveSnapshot,
+    isDirty,
+    isSaving,
+    modules,
+    saveCard,
+    yamlDraft,
+  ]);
 
   const requestClose = useCallback(() => {
     if (!open || isSaving) {
@@ -1039,56 +1584,67 @@ export function CardDialog({
 
                 <div className="flex flex-col gap-6 lg:flex-row">
                   {canRenderModules && resolvedProjectId && currentCardId ? (
-                    <ModulesPanel
-                      modules={modules}
-                      projectId={resolvedProjectId}
-                      cardId={currentCardId}
-                      selectedModuleId={selectedModuleId}
-                      isInsideMode={isInsideMode}
-                      structureState={structureState}
-                      structureSelectionId={structureState.currentModuleId}
-                      onRequestEmptyCleanup={requestEmptyModuleCleanup}
-                      onKeepModuleAlive={keepModuleAlive}
-                      onModuleInteractionChange={handleModuleInteractionChange}
-                      commandScopeId={CARD_DIALOG_SCOPE}
-                      disabled={disabled}
-                      registerModuleRef={registerModuleRef}
-                      focusModuleContainer={focusModuleContainer}
-                      focusFirstInteractiveElement={focusFirstInteractiveElement}
-                      onModuleClick={handleModuleClick}
-                      onModuleFocus={handleModuleFocus}
-                      onModuleDragStart={handleModuleDragStart}
-                      onModuleDragOver={handleModuleDragOver}
-                      onModuleDrop={handleModuleDrop}
-                      onModuleDragEnd={handleModuleDragEnd}
-                      onMoveModule={baseMoveModule}
-                      onRemoveModule={removeModule}
-                      onTextareaChange={handleTextareaChange}
-                      checklistHandlers={{
-                        onAddRootItem: handleChecklistAddItem,
-                        onInsertAfter: handleChecklistInsertAfter,
-                        onInsertChild: handleChecklistInsertChild,
-                        onToggleItem: handleChecklistToggleItem,
-                        onRemoveItem: handleChecklistRemoveItem,
-                        onLabelChange: handleChecklistItemLabelChange,
-                        onIndentItem: handleChecklistIndentItem,
-                        onOutdentItem: handleChecklistOutdentItem,
-                      }}
-                      fileContextHandlers={{
-                        onFileChange: handleFileContextChange,
-                        onAddFile: handleFileContextAddFile,
-                        onRemoveFile: handleFileContextRemoveFile,
-                      }}
-                      onModuleSectionChange={handleModuleSectionChange}
-                      onChecklistItemFocus={(moduleId, itemId) =>
-                        setActiveChecklistItem({ moduleId, itemId })
-                      }
-                      checklistFocusRequest={checklistFocusRequest}
-                      onChecklistFocusRequestHandled={() =>
-                        setChecklistFocusRequest(null)
-                      }
-                      activeChecklistItem={activeChecklistItem}
-                    />
+                    <div className="flex-1 space-y-4">
+                      <DatesPanel
+                        dates={cardDates}
+                        disabled={disabled}
+                        onAdd={handleAddGlobalDate}
+                        onEdit={handleEditGlobalDate}
+                        onDelete={handleDeleteGlobalDate}
+                      />
+                      <ModulesPanel
+                        modules={modules}
+                        projectId={resolvedProjectId}
+                        cardId={currentCardId}
+                        selectedModuleId={selectedModuleId}
+                        isInsideMode={isInsideMode}
+                        structureState={structureState}
+                        structureSelectionId={structureState.currentModuleId}
+                        onRequestEmptyCleanup={requestEmptyModuleCleanup}
+                        onKeepModuleAlive={keepModuleAlive}
+                        onModuleInteractionChange={handleModuleInteractionChange}
+                        commandScopeId={CARD_DIALOG_SCOPE}
+                        disabled={disabled}
+                        registerModuleRef={registerModuleRef}
+                        focusModuleContainer={focusModuleContainer}
+                        focusFirstInteractiveElement={focusFirstInteractiveElement}
+                        onModuleClick={handleModuleClick}
+                        onModuleFocus={handleModuleFocus}
+                        onModuleDragStart={handleModuleDragStart}
+                        onModuleDragOver={handleModuleDragOver}
+                        onModuleDrop={handleModuleDrop}
+                        onModuleDragEnd={handleModuleDragEnd}
+                        onMoveModule={baseMoveModule}
+                        onRemoveModule={removeModule}
+                        onTextareaChange={handleTextareaChange}
+                        checklistHandlers={{
+                          onAddRootItem: handleChecklistAddItem,
+                          onInsertAfter: handleChecklistInsertAfter,
+                          onInsertChild: handleChecklistInsertChild,
+                          onToggleItem: handleChecklistToggleItem,
+                          onRemoveItem: handleChecklistRemoveItem,
+                          onLabelChange: handleChecklistItemLabelChange,
+                          onIndentItem: handleChecklistIndentItem,
+                          onOutdentItem: handleChecklistOutdentItem,
+                        }}
+                        fileContextHandlers={{
+                          onFileChange: handleFileContextChange,
+                          onAddFile: handleFileContextAddFile,
+                          onRemoveFile: handleFileContextRemoveFile,
+                        }}
+                        onModuleSectionChange={handleModuleSectionChange}
+                        onChecklistItemFocus={(moduleId, itemId) =>
+                          setActiveChecklistItem({ moduleId, itemId })
+                        }
+                        checklistFocusRequest={checklistFocusRequest}
+                        onChecklistFocusRequestHandled={() =>
+                          setChecklistFocusRequest(null)
+                        }
+                        activeChecklistItem={activeChecklistItem}
+                        dateAnnotations={dateAnnotations}
+                        onDateTokenClick={handleDateTokenClick}
+                      />
+                    </div>
                   ) : (
                     <div className="flex-1 rounded border border-dashed p-6 text-sm text-muted-foreground">
                       Sélectionne une carte pour éditer ses modules.
@@ -1107,10 +1663,9 @@ export function CardDialog({
                     onAddMeetingNotes={addMeetingNotesModule}
                     onAddTextarea={addTextareaModule}
                     onAddFileContext={addFileContextModule}
-                    onAddDate={addDateModule}
+                    onRequestAddDate={() => handleAddGlobalDate("due")}
                     metadataPreview={metadataPreview}
                     onSaveTemplate={card ? openSaveTemplateDialog : undefined}
-                    onModuleSectionChange={handleModuleSectionChange}
                   />
                 </div>
               </div>
@@ -1136,6 +1691,20 @@ export function CardDialog({
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
+      <DateDialog
+        open={dateDialogState.open}
+        onOpenChange={(open) => {
+          if (!open) {
+            closeDateDialog();
+          }
+        }}
+        onSubmit={handleDateDialogSubmit}
+        onDelete={dateDialogState.onDelete ? handleDateDialogDelete : undefined}
+        disabled={disabled}
+        title={dateDialogState.title}
+        description={dateDialogState.description}
+        initialValue={dateDialogState.initialValue}
+      />
       <SaveTemplateDialog
         open={isSaveTemplateDialogOpen}
         onOpenChange={setIsSaveTemplateDialogOpen}

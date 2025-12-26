@@ -1,9 +1,8 @@
 import type { DragEvent } from "react";
 import { useCallback, useRef, useState } from "react";
-import type { ChecklistItem, DateModuleConfig, Module } from "./card-modules.logic";
+import type { ChecklistItem, Module } from "./card-modules.logic";
 import {
   createChecklistModule,
-  createDateModule,
   createFileContextEntry,
   createFileContextModule,
   createMeetingNotesModule,
@@ -99,16 +98,6 @@ export function useCardModules() {
     let createdId: string | null = null;
     setModules((prev) => {
       const module = createMeetingNotesModule();
-      createdId = module.id;
-      return [...prev, module];
-    });
-    return createdId;
-  }, []);
-
-  const handleAddDateModule = useCallback((config: DateModuleConfig) => {
-    let createdId: string | null = null;
-    setModules((prev) => {
-      const module = createDateModule(config);
       createdId = module.id;
       return [...prev, module];
     });
@@ -412,7 +401,6 @@ export function useCardModules() {
     handleAddTextareaModule,
     handleAddFileContextModule,
     handleAddMeetingNotesModule,
-    handleAddDateModule,
     handleChecklistAddItem,
     handleChecklistToggleItem,
     handleChecklistRemoveItem,

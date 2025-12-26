@@ -23,6 +23,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import {
+  AlertTriangleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
@@ -47,6 +48,9 @@ import type {
 import { MODULE_TYPE_LABELS } from "./card-modules.logic";
 import { flattenModules } from "./card-modules.tree";
 import { findChecklistNeighborIds, findChecklistPath } from "./checklist.tree";
+import type { DateAnnotation } from "./date-model";
+import { formatIsoDate } from "./date-model";
+import { splitDateTokens } from "./date-tokens";
 import type { ModulesStructureControllerState } from "./useModulesStructureController";
 
 type ContextFileDraft = {
@@ -78,6 +82,195 @@ type ContextFileAnalysisEntry = {
     constants: ContextFileSymbolEntry[];
   };
 };
+
+type DateTokenClickPayload = {
+  moduleId: string;
+  itemId?: string;
+  field: "checklist" | "textarea";
+  tokenIndex: number;
+  tokenId?: string;
+};
+
+type InlineDateContext = Omit<DateTokenClickPayload, "tokenId" | "tokenIndex">;
+
+type InlineDateRendererProps = {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  placeholder?: string;
+  context: InlineDateContext;
+  dateAnnotations: Record<string, DateAnnotation>;
+  onDateTokenClick: (payload: DateTokenClickPayload) => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
+  onFocus?: () => void;
+  registerInputRef?: (node: HTMLInputElement | null) => void;
+};
+
+function buildDateTokenLabel(
+  annotation?: DateAnnotation,
+  hasId?: boolean
+): string {
+  if (!annotation) {
+    return hasId ? "Date non résolue" : "Créer une date";
+  }
+  if (annotation.type === "range") {
+    const rangeLabel = `${formatIsoDate(annotation.from)} → ${formatIsoDate(
+      annotation.to
+    )}`;
+    return annotation.label ? `${annotation.label} · ${rangeLabel}` : rangeLabel;
+  }
+  const dateLabel = `${formatIsoDate(annotation.date)}${
+    annotation.time ? ` · ${annotation.time}` : ""
+  }`;
+  return annotation.label ? `${annotation.label} · ${dateLabel}` : dateLabel;
+}
+
+function renderDateTokens(
+  value: string,
+  context: InlineDateContext,
+  dateAnnotations: Record<string, DateAnnotation>,
+  onDateTokenClick: (payload: DateTokenClickPayload) => void
+) {
+  const parts = splitDateTokens(value);
+  return parts.map((part, index) => {
+    if (part.type === "text") {
+      return (
+        <span key={`text-${index}`} className="whitespace-pre-wrap">
+          {part.value}
+        </span>
+      );
+    }
+    const tokenId = part.token.id;
+    const annotation = tokenId ? dateAnnotations[tokenId] : undefined;
+    const isWarning = Boolean(tokenId && !annotation);
+    const label = buildDateTokenLabel(annotation, Boolean(tokenId));
+    return (
+      <button
+        key={`token-${index}`}
+        type="button"
+        className={`pointer-events-auto inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${
+          isWarning
+            ? "border-amber-400/60 bg-amber-50 text-amber-700"
+            : "border-primary/30 bg-primary/10 text-primary"
+        }`}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onDateTokenClick({
+            ...context,
+            tokenId,
+            tokenIndex: part.index,
+          });
+        }}
+        title={label}
+      >
+        {isWarning && <AlertTriangleIcon className="h-3 w-3" />}
+        <span className="max-w-[180px] truncate">{label}</span>
+      </button>
+    );
+  });
+}
+
+function InlineDateTextInput({
+  value,
+  onChange,
+  disabled: inputDisabled,
+  placeholder,
+  context,
+  dateAnnotations,
+  onDateTokenClick,
+  onKeyDown,
+  onFocus,
+  registerInputRef,
+}: InlineDateRendererProps) {
+  const [isEditing, setIsEditing] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const setInputRef = (node: HTMLInputElement | null) => {
+    inputRef.current = node;
+    registerInputRef?.(node);
+  };
+
+  return (
+    <div className="relative w-full">
+      {!isEditing && (
+        <div
+          className="pointer-events-auto absolute inset-0 flex items-center gap-1 whitespace-pre-wrap text-sm"
+          onClick={(event) => {
+            const targetNode = event.target as HTMLElement | null;
+            if (targetNode?.closest("button")) {
+              return;
+            }
+            setIsEditing(true);
+            inputRef.current?.focus();
+          }}
+        >
+          {renderDateTokens(value, context, dateAnnotations, onDateTokenClick)}
+        </div>
+      )}
+      <input
+        ref={setInputRef}
+        type="text"
+        className={`flex-1 w-full bg-transparent px-1 py-0.5 text-sm focus:outline-none focus:ring-0 disabled:cursor-not-allowed ${
+          !isEditing ? "text-transparent caret-foreground" : ""
+        }`}
+        value={value}
+        placeholder={placeholder}
+        onChange={(event) => onChange(event.target.value)}
+        onFocus={() => {
+          setIsEditing(true);
+          onFocus?.();
+        }}
+        onBlur={() => setIsEditing(false)}
+        onKeyDown={onKeyDown}
+        disabled={inputDisabled}
+      />
+    </div>
+  );
+}
+
+function InlineDateTextarea({
+  value,
+  onChange,
+  disabled: inputDisabled,
+  placeholder,
+  context,
+  dateAnnotations,
+  onDateTokenClick,
+}: Omit<InlineDateRendererProps, "onKeyDown" | "onFocus" | "registerInputRef">) {
+  const [isEditing, setIsEditing] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  return (
+    <div className="relative">
+      {!isEditing && (
+        <div
+          className="pointer-events-auto absolute inset-0 whitespace-pre-wrap wrap-break-word px-3 py-2 text-sm"
+          onClick={(event) => {
+            const targetNode = event.target as HTMLElement | null;
+            if (targetNode?.closest("button")) {
+              return;
+            }
+            setIsEditing(true);
+            textareaRef.current?.focus();
+          }}
+        >
+          {renderDateTokens(value, context, dateAnnotations, onDateTokenClick)}
+        </div>
+      )}
+      <textarea
+        ref={textareaRef}
+        className={`min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary ${
+          !isEditing ? "text-transparent caret-foreground" : ""
+        }`}
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onFocus={() => setIsEditing(true)}
+        onBlur={() => setIsEditing(false)}
+        disabled={inputDisabled}
+      />
+    </div>
+  );
+}
 
 type ContextFileAnalyzeResponse = {
   ok?: boolean;
@@ -352,6 +545,8 @@ type ModulesPanelProps = {
   checklistHandlers: ChecklistHandlers;
   fileContextHandlers: FileContextHandlers;
   onModuleSectionChange: (moduleId: string, section: string) => void;
+  dateAnnotations: Record<string, DateAnnotation>;
+  onDateTokenClick: (payload: DateTokenClickPayload) => void;
   onChecklistItemFocus?: (moduleId: string, itemId: string) => void;
   checklistFocusRequest?: {
     moduleId: string;
@@ -393,6 +588,8 @@ export function ModulesPanel({
   checklistHandlers,
   fileContextHandlers,
   onModuleSectionChange,
+  dateAnnotations,
+  onDateTokenClick,
   onChecklistItemFocus,
   checklistFocusRequest,
   onChecklistFocusRequestHandled,
@@ -1631,6 +1828,7 @@ export function ModulesPanel({
     }
   };
 
+
   const renderChecklistItems = (
     moduleEntry: ChecklistModule,
     isInsideActiveModule: boolean
@@ -1741,17 +1939,15 @@ export function ModulesPanel({
             onFocus={() => onChecklistItemFocus?.(moduleEntry.id, item.id)}
             disabled={disabled}
           />
-          <input
-            ref={(node) => registerItemInput(item.id, node)}
-            type="text"
-            className="flex-1 bg-transparent px-1 py-0.5 text-sm focus:outline-none focus:ring-0 disabled:cursor-not-allowed"
+          <InlineDateTextInput
+            registerInputRef={(node) => registerItemInput(item.id, node)}
             value={item.label}
             placeholder="Tâche..."
-            onChange={(event) =>
+            onChange={(nextValue) =>
               checklistHandlers.onLabelChange(
                 moduleEntry.id,
                 item.id,
-                event.target.value
+                nextValue
               )
             }
             onKeyDown={(event) =>
@@ -1759,6 +1955,13 @@ export function ModulesPanel({
             }
             onFocus={() => onChecklistItemFocus?.(moduleEntry.id, item.id)}
             disabled={disabled}
+            context={{
+              field: "checklist",
+              moduleId: moduleEntry.id,
+              itemId: item.id,
+            }}
+            dateAnnotations={dateAnnotations}
+            onDateTokenClick={onDateTokenClick}
           />
           <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
             <button
@@ -1841,6 +2044,8 @@ export function ModulesPanel({
         onSymbolSelect={handleSymbolSelect}
         isStructureMode={structureState.isStructureMode}
         structureSelectionId={structureSelectionId}
+        dateAnnotations={dateAnnotations}
+        onDateTokenClick={onDateTokenClick}
         onRequestEmptyCleanup={onRequestEmptyCleanup}
         onKeepModuleAlive={onKeepModuleAlive}
         onModuleInteractionChange={onModuleInteractionChange}
@@ -1952,7 +2157,7 @@ export function ModulesPanel({
               </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Chemin</p>
-                  <p className="font-mono text-xs break-words">
+                  <p className="font-mono text-xs wrap-break-word">
                     {selectedSymbol.path || "Chemin non défini"}
                   </p>
                 </div>
@@ -2266,6 +2471,8 @@ type ModuleCardProps = {
   projectId: string;
   isStructureMode: boolean;
   structureSelectionId: string | null;
+  dateAnnotations: Record<string, DateAnnotation>;
+  onDateTokenClick: (payload: DateTokenClickPayload) => void;
   onRequestEmptyCleanup: (moduleId: string | null) => void;
   onKeepModuleAlive: (moduleId: string | null) => void;
   onModuleInteractionChange: (moduleId: string, isActive: boolean) => void;
@@ -2434,6 +2641,8 @@ function ModuleCard({
   scopeId,
   isStructureMode,
   structureSelectionId,
+  dateAnnotations,
+  onDateTokenClick,
   onRequestEmptyCleanup,
   onKeepModuleAlive,
   onModuleInteractionChange,
@@ -2548,14 +2757,17 @@ function ModuleCard({
 
           {moduleEntry.kind === "textarea" && (
             <div className="mt-3">
-              <textarea
-                className="min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              <InlineDateTextarea
                 placeholder="Ajoute du contenu..."
                 value={moduleEntry.config.content}
-                onChange={(event) =>
-                  onTextareaChange(moduleEntry.id, event.target.value)
-                }
+                onChange={(nextValue) => onTextareaChange(moduleEntry.id, nextValue)}
                 disabled={disabled}
+                context={{
+                  field: "textarea",
+                  moduleId: moduleEntry.id,
+                }}
+                dateAnnotations={dateAnnotations}
+                onDateTokenClick={onDateTokenClick}
               />
             </div>
           )}
