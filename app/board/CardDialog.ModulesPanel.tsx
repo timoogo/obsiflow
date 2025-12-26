@@ -2191,7 +2191,7 @@ export function ModulesPanel({
                     {symbolDialogSaving && (
                       <Loader2Icon className="mr-2 h-4 w-4 animate-spin" />
                     )}
-                    Enregistrer
+                    EnregistrerEnregistrer
                   </Button>
                 </div>
               )}
