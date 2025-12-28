@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -359,6 +360,9 @@ function Header() {
           </p>
         </div>
       </div>
+      <Button asChild variant="outline" size="sm">
+        <Link href="/resources/dates">Resources</Link>
+      </Button>
     </div>
   );
 }
