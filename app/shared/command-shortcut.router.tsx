@@ -14,6 +14,7 @@ import {
   type CommandFocusInsideCommand,
   useCommandFocusController,
 } from "./command-focus.controller";
+import { isEditingContext } from "./editing-context";
 import { logToExternal } from "@/lib/logging/external-logger";
 import { formatKeyboardCombo } from "@/lib/keyboard/keyboard-hud";
 import { useCommandCenterStore } from "@/store/command-center.store";
@@ -307,29 +308,6 @@ function describeDomNode(input: EventTarget | Element | null | undefined) {
   return parts.join("");
 }
 
-function eventHasComboboxInPath(event: KeyboardEvent) {
-  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-  return path.some(
-    (node) =>
-      node instanceof HTMLElement &&
-      node.getAttribute("data-project-file-combobox") === "true"
-  );
-}
-
-function isEditingContext(event: KeyboardEvent) {
-  const target = event.target;
-  if (target instanceof HTMLElement) {
-    const tag = target.tagName.toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select") {
-      return true;
-    }
-    if (target.isContentEditable) {
-      return true;
-    }
-  }
-  return eventHasComboboxInPath(event);
-}
-
 function resolveShortcutAction(event: KeyboardEvent): CommandShortcutAction | null {
   if (
     DELETE_KEYS.has(event.key) &&
@@ -512,17 +490,6 @@ export function CommandShortcutRouterProvider({
           handled: enterInside(),
         };
       }
-      if (
-        (event.key === " " || event.code === "Space") &&
-        !event.shiftKey &&
-        !event.altKey &&
-        !isPrimaryModifier(event)
-      ) {
-        return {
-          action: "focus:enter-inside",
-          handled: enterInside(),
-        };
-      }
       return null;
     },
     [enterInside, focusNextParticipant, focusPreviousParticipant]
@@ -622,6 +589,15 @@ export function CommandShortcutRouterProvider({
         flushLog();
         pushIgnoredHud(event, debugInfo.reason);
         return;
+      }
+      if (isEditingContext(event)) {
+        // Laisser les champs éditables (et combobox/popovers) gérer leurs touches.
+        // On garde Escape pour permettre au routeur de sortir d’un mode si nécessaire.
+        if (event.key !== "Escape") {
+          debugInfo.reason = "editing-context";
+          flushLog();
+          return;
+        }
       }
       if (event.defaultPrevented) {
         debugInfo.reason = "default-prevented";

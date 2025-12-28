@@ -164,9 +164,12 @@ export function PathCombobox({
             className="p-0 w-[320px]"
             align="end"
             sideOffset={8}
+            data-obsiflow-editing="true"
           >
             <Command>
-              <CommandInput placeholder="Filtrer un chemin connu..." />
+              <CommandInput
+                placeholder="Filtrer un chemin connu..."
+              />
               <CommandList>
                 <CommandEmpty>Aucune suggestion disponible</CommandEmpty>
                 <CommandGroup heading="Chemins connus">

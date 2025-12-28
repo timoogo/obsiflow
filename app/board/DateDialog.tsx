@@ -261,7 +261,11 @@ export function DateDialog({
                       {date ? format(date, "PPP") : <span>Sélectionner une date</span>}
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0" align="start">
+                  <PopoverContent
+                    className="w-auto p-0"
+                    align="start"
+                    data-obsiflow-editing="true"
+                  >
                     <Calendar
                       mode="single"
                       selected={date}
@@ -303,7 +307,11 @@ export function DateDialog({
                     )}
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className="w-auto p-0" align="start">
+                <PopoverContent
+                  className="w-auto p-0"
+                  align="start"
+                  data-obsiflow-editing="true"
+                >
                   <Calendar
                     mode="range"
                     selected={range}

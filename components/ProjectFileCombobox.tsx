@@ -380,10 +380,12 @@ export function ProjectFileCombobox({
       <PopoverContent
         className="w-[var(--radix-popover-trigger-width)] p-0"
         data-project-file-combobox="true"
+        data-obsiflow-editing="true"
       >
         <Command shouldFilter={false}>
           <CommandInput
             data-project-file-combobox="true"
+            data-obsiflow-editing="true"
             value={query}
             onValueChange={setQuery}
             placeholder="Recherche un fichier..."
