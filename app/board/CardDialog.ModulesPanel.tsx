@@ -1,10 +1,19 @@
 "use client";
 
+import { ResourceDialogBase } from "@/app/resources/dialogs/ResourceDialogBase";
 import {
   useCommandFocusParticipant,
   type CommandFocusInsideHandlers,
 } from "@/app/shared/command-focus.controller";
 import { ProjectFileCombobox } from "@/components/ProjectFileCombobox";
+import { ResourceMentionMenu } from "@/components/ResourceMentionMenu";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -14,14 +23,23 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+} from "@/components/ui/popover";
+import { useResourceMention } from "@/hooks/useResourceMention";
+import { useResourceTokenMetadata } from "@/hooks/useResourceTokenMetadata";
+import {
+  parseResourceTokens,
+  removeResourceTokenAtCaret,
+  splitResourceTokens,
+  type ResourceToken,
+} from "@/lib/resources/resource-tokens";
+import { getResourceRegistryEntryByKey, type ResourceType } from "@/lib/resources/resources.registry";
+import type { ResourceListItem } from "@/lib/server/resources/resource-mentions";
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
@@ -51,6 +69,7 @@ import { findChecklistNeighborIds, findChecklistPath } from "./checklist.tree";
 import type { DateAnnotation } from "./date-model";
 import { formatIsoDate } from "./date-model";
 import { splitDateTokens } from "./date-tokens";
+import { DateDialog, DateType, type DateDialogValue } from "./DateDialog";
 import type { ModulesStructureControllerState } from "./useModulesStructureController";
 
 type ContextFileDraft = {
@@ -104,6 +123,7 @@ type InlineDateRendererProps = {
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
   onFocus?: () => void;
   registerInputRef?: (node: HTMLInputElement | null) => void;
+  projectId: string;
 };
 
 function buildDateTokenLabel(
@@ -117,7 +137,9 @@ function buildDateTokenLabel(
     const rangeLabel = `${formatIsoDate(annotation.from)} → ${formatIsoDate(
       annotation.to
     )}`;
-    return annotation.label ? `${annotation.label} · ${rangeLabel}` : rangeLabel;
+    return annotation.label
+      ? `${annotation.label} · ${rangeLabel}`
+      : rangeLabel;
   }
   const dateLabel = `${formatIsoDate(annotation.date)}${
     annotation.time ? ` · ${annotation.time}` : ""
@@ -125,19 +147,182 @@ function buildDateTokenLabel(
   return annotation.label ? `${annotation.label} · ${dateLabel}` : dateLabel;
 }
 
+function formatTimeLabel(time?: string): string | null {
+  if (!time) return null;
+  const match = time.match(/^(\d{2}):(\d{2})$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = match[2];
+  const hoursLabel = `${Number.isNaN(hours) ? match[1] : hours}h`;
+  if (minutes === "00") return hoursLabel;
+  return `${hoursLabel}${minutes}`;
+}
+
+function buildDateResourceLabel(
+  frontmatter: Record<string, unknown> | undefined,
+  fallback: string
+): string {
+  if (!frontmatter) return fallback;
+  const dateType =
+    typeof frontmatter.dateType === "string" ? frontmatter.dateType : undefined;
+  const date =
+    typeof frontmatter.date === "string" ? frontmatter.date : undefined;
+  const from =
+    typeof frontmatter.from === "string" ? frontmatter.from : undefined;
+  const to = typeof frontmatter.to === "string" ? frontmatter.to : undefined;
+  const time =
+    typeof frontmatter.time === "string" ? frontmatter.time : undefined;
+  const label =
+    typeof frontmatter.label === "string" ? frontmatter.label : undefined;
+
+  let base: string | null = null;
+  if (dateType === "range" || (from && to)) {
+    if (from && to) {
+      base = `${formatIsoDate(from)} → ${formatIsoDate(to)}`;
+    }
+  } else if (date) {
+    base = formatIsoDate(date);
+  }
+
+  const timeLabel = formatTimeLabel(time);
+  const parts = [base, timeLabel, label].filter(Boolean) as string[];
+  return parts.length ? parts.join(" - ") : fallback;
+}
+
+function buildDateDialogValueFromFrontmatter(
+  frontmatter?: Record<string, unknown>
+): DateDialogValue | undefined {
+  if (!frontmatter) return undefined;
+  const dateType =
+    typeof frontmatter.dateType === "string"
+      ? (frontmatter.dateType as DateType)
+      : undefined;
+  if (!dateType) return undefined;
+  const label =
+    typeof frontmatter.label === "string" ? frontmatter.label : undefined;
+  if (dateType === "range") {
+    return {
+      dateType,
+      from: typeof frontmatter.from === "string" ? frontmatter.from : undefined,
+      to: typeof frontmatter.to === "string" ? frontmatter.to : undefined,
+      label,
+    };
+  }
+  return {
+    dateType,
+    date: typeof frontmatter.date === "string" ? frontmatter.date : undefined,
+    time: typeof frontmatter.time === "string" ? frontmatter.time : undefined,
+    label,
+  };
+}
+
+function buildDateResourceMetadata(value: DateDialogValue) {
+  return {
+    dateType: value.dateType,
+    ...(value.date ? { date: value.date } : {}),
+    ...(value.time ? { time: value.time } : {}),
+    ...(value.from ? { from: value.from } : {}),
+    ...(value.to ? { to: value.to } : {}),
+    ...(value.label ? { label: value.label } : {}),
+  };
+}
+
+function buildDateResourceTitle(value: DateDialogValue): string {
+  if (value.label) return value.label;
+  if (value.dateType === "range" && value.from && value.to) {
+    return `${formatIsoDate(value.from)} → ${formatIsoDate(value.to)}`;
+  }
+  if (value.date) {
+    const timeLabel = formatTimeLabel(value.time);
+    return timeLabel
+      ? `${formatIsoDate(value.date)} - ${timeLabel}`
+      : formatIsoDate(value.date);
+  }
+  return "Nouvelle date";
+}
+
+type ResourceRenderConfig = {
+  resourceItems: Record<string, ResourceListItem>;
+  onResourceClick: (token: ResourceToken) => void;
+  onResourceDoubleClick: (token: ResourceToken) => void;
+};
+
+function renderResourceSegments(
+  value: string,
+  config: ResourceRenderConfig,
+  keyPrefix: string
+) {
+  return splitResourceTokens(value).map((segment, index) => {
+    if (segment.kind === "text") {
+      return (
+        <span
+          key={`${keyPrefix}-text-${index}`}
+          className="whitespace-pre-wrap"
+        >
+          {segment.value}
+        </span>
+      );
+    }
+
+    const token = segment.token;
+    const resource = config.resourceItems[token.id];
+    const entry = getResourceRegistryEntryByKey(token.type);
+    
+    const label =
+      entry && resource
+        ? entry.buildSummary({
+            id: resource.id,
+            title: resource.title,
+            frontmatter: resource.frontmatter ?? {},
+            relativePath: resource.relativePath,
+          })
+        : (resource?.title ?? token.id);
+    
+    return (
+      <button
+        key={`${keyPrefix}-resource-${token.id}-${index}`}
+        type="button"
+        className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-slate-300/60 bg-slate-100/70 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-100"
+        title={token.id}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          config.onResourceClick(token);
+        }}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          config.onResourceDoubleClick(token);
+        }}
+      >
+        <span className="max-w-[200px] truncate">{label}</span>
+        {token.tags.map((tag) => (
+          <span
+            key={`${token.id}-tag-${tag}`}
+            className="text-[10px] text-slate-500"
+          >
+            #{tag}
+          </span>
+        ))}
+      </button>
+    );
+  });
+}
+
 function renderDateTokens(
   value: string,
   context: InlineDateContext,
   dateAnnotations: Record<string, DateAnnotation>,
-  onDateTokenClick: (payload: DateTokenClickPayload) => void
+  onDateTokenClick: (payload: DateTokenClickPayload) => void,
+  resourceConfig: ResourceRenderConfig
 ) {
   const parts = splitDateTokens(value);
-  return parts.map((part, index) => {
+  return parts.flatMap((part, index) => {
     if (part.type === "text") {
-      return (
-        <span key={`text-${index}`} className="whitespace-pre-wrap">
-          {part.value}
-        </span>
+      return renderResourceSegments(
+        part.value,
+        resourceConfig,
+        `text-${index}`
       );
     }
     const tokenId = part.token.id;
@@ -182,49 +367,329 @@ function InlineDateTextInput({
   onKeyDown,
   onFocus,
   registerInputRef,
+  projectId,
 }: InlineDateRendererProps) {
   const [isEditing, setIsEditing] = useState(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [resourceDialog, setResourceDialog] = useState<{
+    mode: "edit";
+    type: ResourceType;
+    id: string;
+  } | null>(null);
   const setInputRef = (node: HTMLInputElement | null) => {
     inputRef.current = node;
     registerInputRef?.(node);
   };
+  const mention = useResourceMention({
+    value,
+    onChange,
+    inputRef: inputRef as React.RefObject<
+      HTMLInputElement | HTMLTextAreaElement
+    >,
+    disabled: inputDisabled,
+    projectId,
+  });
+  const resourceTokens = useMemo(() => parseResourceTokens(value), [value]);
+  const { itemsById: resourceItems, refresh: refreshResourceItems } =
+    useResourceTokenMetadata(resourceTokens, projectId);
 
   return (
-    <div className="relative w-full">
-      {!isEditing && (
-        <div
-          className="pointer-events-auto absolute inset-0 flex items-center gap-1 whitespace-pre-wrap text-sm"
-          onClick={(event) => {
-            const targetNode = event.target as HTMLElement | null;
-            if (targetNode?.closest("button")) {
-              return;
-            }
-            setIsEditing(true);
-            inputRef.current?.focus();
-          }}
-        >
-          {renderDateTokens(value, context, dateAnnotations, onDateTokenClick)}
+    <Popover {...mention.popoverProps}>
+      <PopoverAnchor asChild>
+        <div className="relative w-full">
+          {!isEditing && (
+            <div
+              className="pointer-events-auto absolute inset-0 flex items-center gap-1 whitespace-pre-wrap text-sm"
+              onClick={(event) => {
+                const targetNode = event.target as HTMLElement | null;
+                if (targetNode?.closest("button")) {
+                  return;
+                }
+                setIsEditing(true);
+                inputRef.current?.focus();
+              }}
+            >
+              {renderDateTokens(
+                value,
+                context,
+                dateAnnotations,
+                onDateTokenClick,
+                {
+                  resourceItems,
+                  onResourceClick: (token) => {
+                    setResourceDialog({
+                      mode: "edit",
+                      type: token.type,
+                      id: token.id,
+                    });
+                  },
+                  onResourceDoubleClick: (token) => {
+                    setIsEditing(true);
+                    requestAnimationFrame(() => {
+                      if (!inputRef.current) return;
+                      inputRef.current.focus();
+                      inputRef.current.setSelectionRange(
+                        token.start,
+                        token.end
+                      );
+                    });
+                  },
+                }
+              )}
+            </div>
+          )}
+          <input
+            ref={setInputRef}
+            type="text"
+            className={`flex-1 w-full bg-transparent px-1 py-0.5 text-sm focus:outline-none focus:ring-0 disabled:cursor-not-allowed ${
+              !isEditing ? "text-transparent caret-foreground" : ""
+            }`}
+            value={value}
+            placeholder={placeholder}
+            onChange={mention.onChange}
+            onFocus={() => {
+              setIsEditing(true);
+              onFocus?.();
+            }}
+            onBlur={() => setIsEditing(false)}
+            onClick={mention.onClick}
+            onKeyDown={(event) => {
+              if (
+                (event.key === "Backspace" || event.key === "Delete") &&
+                event.currentTarget.selectionStart ===
+                  event.currentTarget.selectionEnd
+              ) {
+                const caret = event.currentTarget.selectionStart ?? 0;
+                const removal = removeResourceTokenAtCaret(
+                  value,
+                  caret,
+                  event.key === "Backspace" ? "backspace" : "delete"
+                );
+                if (removal.removed) {
+                  event.preventDefault();
+                  onChange(removal.nextText);
+                  requestAnimationFrame(() => {
+                    if (!inputRef.current) return;
+                    inputRef.current.setSelectionRange(
+                      removal.nextCaret,
+                      removal.nextCaret
+                    );
+                  });
+                  return;
+                }
+              }
+              mention.onKeyDown(event);
+              if (!event.defaultPrevented) {
+                onKeyDown?.(event);
+              }
+            }}
+            disabled={inputDisabled}
+          />
         </div>
+      </PopoverAnchor>
+      <PopoverContent
+        className="p-0 w-[280px]"
+        align="start"
+        sideOffset={8}
+        data-obsiflow-editing="true"
+      >
+        <ResourceMentionMenu
+          mode={mention.mode}
+          filteredTypes={mention.filteredTypes}
+          activeEntry={mention.activeEntry}
+          resources={mention.resources}
+          isLoading={mention.isLoading}
+          commandValue={mention.commandValue}
+          onCommandValueChange={mention.setCommandValue}
+          onSelectType={mention.onSelectType}
+          onSelectResource={mention.onSelectResource}
+          onCreateResource={mention.onCreateResource}
+          resourceSearch={mention.resourceSearch}
+          onResourceSearchChange={mention.setResourceSearch}
+        />
+      </PopoverContent>
+      {mention.createDialog.type === "date" && (
+        <DateDialog
+          open={mention.createDialog.open}
+          mode="create"
+          title="Creer une date"
+          description="Renseigne les informations principales de la date."
+          initialValue={
+            mention.createDialog.initialTitle
+              ? { dateType: "due", label: mention.createDialog.initialTitle }
+              : { dateType: "due" }
+          }
+          onOpenChange={(open) => {
+            if (!open) {
+              mention.createDialog.onCancel();
+            }
+          }}
+          onSubmit={async (value) => {
+            const response = await fetch("/api/obsiflow/resources/create", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: "date",
+                title: buildDateResourceTitle(value),
+                projectId,
+                metadata: buildDateResourceMetadata(value),
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(payload?.error ?? "Impossible de creer la date.");
+            }
+            mention.createDialog.onSuccess(payload.resource.id);
+            refreshResourceItems();
+          }}
+        />
       )}
-      <input
-        ref={setInputRef}
-        type="text"
-        className={`flex-1 w-full bg-transparent px-1 py-0.5 text-sm focus:outline-none focus:ring-0 disabled:cursor-not-allowed ${
-          !isEditing ? "text-transparent caret-foreground" : ""
-        }`}
-        value={value}
-        placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
-        onFocus={() => {
-          setIsEditing(true);
-          onFocus?.();
-        }}
-        onBlur={() => setIsEditing(false)}
-        onKeyDown={onKeyDown}
-        disabled={inputDisabled}
-      />
-    </div>
+      {mention.createDialog.type && mention.createDialog.type !== "date" && (
+        <ResourceDialogBase
+          open={mention.createDialog.open}
+          mode="create"
+          title={`Creer une ${mention.createDialog.type}`}
+          description="Renseigne les informations principales de la resource."
+          initialValues={{ title: mention.createDialog.initialTitle }}
+          submitLabel="Creer"
+          onOpenChange={(open) => {
+            if (!open) {
+              mention.createDialog.onCancel();
+            }
+          }}
+          onSubmit={async (values) => {
+            if (!values.title.trim()) {
+              throw new Error("Le titre est obligatoire.");
+            }
+            const response = await fetch("/api/obsiflow/resources/create", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: mention.createDialog.type,
+                title: values.title.trim(),
+                projectId,
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(
+                payload?.error ?? "Impossible de creer la resource."
+              );
+            }
+            mention.createDialog.onSuccess(payload.resource.id);
+            refreshResourceItems();
+          }}
+          renderBody={(values, setValues) => (
+            <div className="grid gap-2">
+              <Label>Titre</Label>
+              <Input
+                value={values.title}
+                onChange={(event) =>
+                  setValues({ ...values, title: event.target.value })
+                }
+                placeholder="Titre..."
+              />
+            </div>
+          )}
+        />
+      )}
+      {resourceDialog && resourceDialog.type === "date" && (
+        <DateDialog
+          open={Boolean(resourceDialog)}
+          mode="edit"
+          title="Modifier une date"
+          description="Mets a jour les informations de la date."
+          initialValue={buildDateDialogValueFromFrontmatter(
+            resourceItems[resourceDialog.id]?.frontmatter
+          )}
+          error={
+            resourceItems[resourceDialog.id] ? null : "Resource introuvable."
+          }
+          disabled={!resourceItems[resourceDialog.id]}
+          onOpenChange={(open) => {
+            if (!open) {
+              setResourceDialog(null);
+            }
+          }}
+          onSubmit={async (value) => {
+            const response = await fetch("/api/obsiflow/resources/update", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: "date",
+                id: resourceDialog.id,
+                title: buildDateResourceTitle(value),
+                projectId,
+                metadata: buildDateResourceMetadata(value),
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(
+                payload?.error ?? "Impossible de mettre a jour la date."
+              );
+            }
+            refreshResourceItems();
+          }}
+        />
+      )}
+      {resourceDialog && resourceDialog.type !== "date" && (
+        <ResourceDialogBase
+          open={Boolean(resourceDialog)}
+          mode="edit"
+          title={`Modifier ${resourceDialog.type}`}
+          description="Mets a jour les informations de la resource."
+          initialValues={{
+            title: resourceItems[resourceDialog.id]?.title ?? "",
+          }}
+          isSubmitDisabled={!resourceItems[resourceDialog.id]}
+          error={
+            resourceItems[resourceDialog.id] ? null : "Resource introuvable."
+          }
+          submitLabel="Sauvegarder"
+          onOpenChange={(open) => {
+            if (!open) {
+              setResourceDialog(null);
+            }
+          }}
+          onSubmit={async (values) => {
+            if (!values.title.trim()) {
+              throw new Error("Le titre est obligatoire.");
+            }
+            const response = await fetch("/api/obsiflow/resources/update", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: resourceDialog.type,
+                id: resourceDialog.id,
+                title: values.title.trim(),
+                projectId,
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(
+                payload?.error ?? "Impossible de mettre a jour la resource."
+              );
+            }
+            refreshResourceItems();
+            setResourceDialog(null);
+          }}
+          renderBody={(values, setValues) => (
+            <div className="grid gap-2">
+              <Label>Titre</Label>
+              <Input
+                value={values.title}
+                onChange={(event) =>
+                  setValues({ ...values, title: event.target.value })
+                }
+                placeholder="Titre..."
+              />
+            </div>
+          )}
+        />
+      )}
+    </Popover>
   );
 }
 
@@ -236,39 +701,320 @@ function InlineDateTextarea({
   context,
   dateAnnotations,
   onDateTokenClick,
-}: Omit<InlineDateRendererProps, "onKeyDown" | "onFocus" | "registerInputRef">) {
+  projectId,
+}: Omit<
+  InlineDateRendererProps,
+  "onKeyDown" | "onFocus" | "registerInputRef"
+>) {
   const [isEditing, setIsEditing] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [resourceDialog, setResourceDialog] = useState<{
+    mode: "edit";
+    type: ResourceType;
+    id: string;
+  } | null>(null);
+  const mention = useResourceMention({
+    value,
+    onChange,
+    inputRef: textareaRef as React.RefObject<
+      HTMLInputElement | HTMLTextAreaElement
+    >,
+    disabled: inputDisabled,
+    projectId,
+  });
+  const resourceTokens = useMemo(() => parseResourceTokens(value), [value]);
+  const { itemsById: resourceItems, refresh: refreshResourceItems } =
+    useResourceTokenMetadata(resourceTokens, projectId);
   return (
-    <div className="relative">
-      {!isEditing && (
-        <div
-          className="pointer-events-auto absolute inset-0 whitespace-pre-wrap wrap-break-word px-3 py-2 text-sm"
-          onClick={(event) => {
-            const targetNode = event.target as HTMLElement | null;
-            if (targetNode?.closest("button")) {
-              return;
-            }
-            setIsEditing(true);
-            textareaRef.current?.focus();
-          }}
-        >
-          {renderDateTokens(value, context, dateAnnotations, onDateTokenClick)}
+    <Popover {...mention.popoverProps}>
+      <PopoverAnchor asChild>
+        <div className="relative">
+          {!isEditing && (
+            <div
+              className="pointer-events-auto absolute inset-0 whitespace-pre-wrap wrap-break-word px-3 py-2 text-sm"
+              onClick={(event) => {
+                const targetNode = event.target as HTMLElement | null;
+                if (targetNode?.closest("button")) {
+                  return;
+                }
+                setIsEditing(true);
+                textareaRef.current?.focus();
+              }}
+            >
+              {renderDateTokens(
+                value,
+                context,
+                dateAnnotations,
+                onDateTokenClick,
+                {
+                  resourceItems,
+                  onResourceClick: (token) => {
+                    setResourceDialog({
+                      mode: "edit",
+                      type: token.type,
+                      id: token.id,
+                    });
+                  },
+                  onResourceDoubleClick: (token) => {
+                    setIsEditing(true);
+                    requestAnimationFrame(() => {
+                      if (!textareaRef.current) return;
+                      textareaRef.current.focus();
+                      textareaRef.current.setSelectionRange(
+                        token.start,
+                        token.end
+                      );
+                    });
+                  },
+                }
+              )}
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            className={`min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary ${
+              !isEditing ? "text-transparent caret-foreground" : ""
+            }`}
+            placeholder={placeholder}
+            value={value}
+            onChange={mention.onChange}
+            onFocus={() => setIsEditing(true)}
+            onBlur={() => setIsEditing(false)}
+            onClick={mention.onClick}
+            onKeyDown={(event) => {
+              if (
+                (event.key === "Backspace" || event.key === "Delete") &&
+                event.currentTarget.selectionStart ===
+                  event.currentTarget.selectionEnd
+              ) {
+                const caret = event.currentTarget.selectionStart ?? 0;
+                const removal = removeResourceTokenAtCaret(
+                  value,
+                  caret,
+                  event.key === "Backspace" ? "backspace" : "delete"
+                );
+                if (removal.removed) {
+                  event.preventDefault();
+                  onChange(removal.nextText);
+                  requestAnimationFrame(() => {
+                    if (!textareaRef.current) return;
+                    textareaRef.current.setSelectionRange(
+                      removal.nextCaret,
+                      removal.nextCaret
+                    );
+                  });
+                  return;
+                }
+              }
+              mention.onKeyDown(event);
+            }}
+            disabled={inputDisabled}
+          />
         </div>
+      </PopoverAnchor>
+      <PopoverContent
+        className="p-0 w-[280px]"
+        align="start"
+        sideOffset={8}
+        data-obsiflow-editing="true"
+      >
+        <ResourceMentionMenu
+          mode={mention.mode}
+          filteredTypes={mention.filteredTypes}
+          activeEntry={mention.activeEntry}
+          resources={mention.resources}
+          isLoading={mention.isLoading}
+          commandValue={mention.commandValue}
+          onCommandValueChange={mention.setCommandValue}
+          onSelectType={mention.onSelectType}
+          onSelectResource={mention.onSelectResource}
+          onCreateResource={mention.onCreateResource}
+          resourceSearch={mention.resourceSearch}
+          onResourceSearchChange={mention.setResourceSearch}
+        />
+      </PopoverContent>
+      {mention.createDialog.type === "date" && (
+        <DateDialog
+          open={mention.createDialog.open}
+          mode="create"
+          title="Creer une date"
+          description="Renseigne les informations principales de la date."
+          initialValue={
+            mention.createDialog.initialTitle
+              ? { dateType: "due", label: mention.createDialog.initialTitle }
+              : { dateType: "due" }
+          }
+          onOpenChange={(open) => {
+            if (!open) {
+              mention.createDialog.onCancel();
+            }
+          }}
+          onSubmit={async (value) => {
+            const response = await fetch("/api/obsiflow/resources/create", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: "date",
+                title: buildDateResourceTitle(value),
+                projectId,
+                metadata: buildDateResourceMetadata(value),
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(payload?.error ?? "Impossible de creer la date.");
+            }
+            mention.createDialog.onSuccess(payload.resource.id);
+            refreshResourceItems();
+          }}
+        />
       )}
-      <textarea
-        ref={textareaRef}
-        className={`min-h-[140px] w-full rounded border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary ${
-          !isEditing ? "text-transparent caret-foreground" : ""
-        }`}
-        placeholder={placeholder}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        onFocus={() => setIsEditing(true)}
-        onBlur={() => setIsEditing(false)}
-        disabled={inputDisabled}
-      />
-    </div>
+      {mention.createDialog.type && mention.createDialog.type !== "date" && (
+        <ResourceDialogBase
+          open={mention.createDialog.open}
+          mode="create"
+          title={`Creer une ${mention.createDialog.type}`}
+          description="Renseigne les informations principales de la resource."
+          initialValues={{ title: mention.createDialog.initialTitle }}
+          submitLabel="Creer"
+          onOpenChange={(open) => {
+            if (!open) {
+              mention.createDialog.onCancel();
+            }
+          }}
+          onSubmit={async (values) => {
+            if (!values.title.trim()) {
+              throw new Error("Le titre est obligatoire.");
+            }
+            const response = await fetch("/api/obsiflow/resources/create", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: mention.createDialog.type,
+                title: values.title.trim(),
+                projectId,
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(
+                payload?.error ?? "Impossible de creer la resource."
+              );
+            }
+            mention.createDialog.onSuccess(payload.resource.id);
+            refreshResourceItems();
+          }}
+          renderBody={(values, setValues) => (
+            <div className="grid gap-2">
+              <Label>Titre</Label>
+              <Input
+                value={values.title}
+                onChange={(event) =>
+                  setValues({ ...values, title: event.target.value })
+                }
+                placeholder="Titre..."
+              />
+            </div>
+          )}
+        />
+      )}
+      {resourceDialog && resourceDialog.type === "date" && (
+        <DateDialog
+          open={Boolean(resourceDialog)}
+          mode="edit"
+          title="Modifier une date"
+          description="Mets a jour les informations de la date."
+          initialValue={buildDateDialogValueFromFrontmatter(
+            resourceItems[resourceDialog.id]?.frontmatter
+          )}
+          error={
+            resourceItems[resourceDialog.id] ? null : "Resource introuvable."
+          }
+          disabled={!resourceItems[resourceDialog.id]}
+          onOpenChange={(open) => {
+            if (!open) {
+              setResourceDialog(null);
+            }
+          }}
+          onSubmit={async (value) => {
+            const response = await fetch("/api/obsiflow/resources/update", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: "date",
+                id: resourceDialog.id,
+                title: buildDateResourceTitle(value),
+                projectId,
+                metadata: buildDateResourceMetadata(value),
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(
+                payload?.error ?? "Impossible de mettre a jour la date."
+              );
+            }
+            refreshResourceItems();
+          }}
+        />
+      )}
+      {resourceDialog && resourceDialog.type !== "date" && (
+        <ResourceDialogBase
+          open={Boolean(resourceDialog)}
+          mode="edit"
+          title={`Modifier ${resourceDialog.type}`}
+          description="Mets a jour les informations de la resource."
+          initialValues={{
+            title: resourceItems[resourceDialog.id]?.title ?? "",
+          }}
+          isSubmitDisabled={!resourceItems[resourceDialog.id]}
+          error={
+            resourceItems[resourceDialog.id] ? null : "Resource introuvable."
+          }
+          submitLabel="Sauvegarder"
+          onOpenChange={(open) => {
+            if (!open) {
+              setResourceDialog(null);
+            }
+          }}
+          onSubmit={async (values) => {
+            if (!values.title.trim()) {
+              throw new Error("Le titre est obligatoire.");
+            }
+            const response = await fetch("/api/obsiflow/resources/update", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: resourceDialog.type,
+                id: resourceDialog.id,
+                title: values.title.trim(),
+                projectId,
+              }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.resource?.id) {
+              throw new Error(
+                payload?.error ?? "Impossible de mettre a jour la resource."
+              );
+            }
+            refreshResourceItems();
+            setResourceDialog(null);
+          }}
+          renderBody={(values, setValues) => (
+            <div className="grid gap-2">
+              <Label>Titre</Label>
+              <Input
+                value={values.title}
+                onChange={(event) =>
+                  setValues({ ...values, title: event.target.value })
+                }
+                placeholder="Titre..."
+              />
+            </div>
+          )}
+        />
+      )}
+    </Popover>
   );
 }
 
@@ -297,11 +1043,7 @@ type SelectedSymbolEntry = {
   documented?: boolean;
 };
 
-type CommentBlockLocation =
-  | "comments"
-  | "functions"
-  | "constants"
-  | "none";
+type CommentBlockLocation = "comments" | "functions" | "constants" | "none";
 
 type SymbolChecklistItem = {
   id: string;
@@ -352,7 +1094,10 @@ type ContextFileMetaResponse = {
 const CHECKLIST_LINE_PATTERN = /^[-*]\s+\[[ xX]\]\s+/;
 
 function generateChecklistId() {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return crypto.randomUUID();
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -384,8 +1129,8 @@ function serializeChecklistItems(items: SymbolChecklistItem[]) {
     return "";
   }
   return items
-    .map(
-      (item) => `- [${item.checked ? "x" : " "}] ${item.label ?? ""}`.trimEnd()
+    .map((item) =>
+      `- [${item.checked ? "x" : " "}] ${item.label ?? ""}`.trimEnd()
     )
     .join("\n");
 }
@@ -447,7 +1192,8 @@ function serializeCommentContent({
 }: SerializeCommentContentInput) {
   const sections: string[] = [];
   if (checklistEnabled) {
-    const serializedChecklist = serializeChecklistItems(checklistItems).trimEnd();
+    const serializedChecklist =
+      serializeChecklistItems(checklistItems).trimEnd();
     if (serializedChecklist) {
       sections.push(serializedChecklist);
     }
@@ -611,11 +1357,15 @@ export function ModulesPanel({
   const [contextFileMetaState, setContextFileMetaState] = useState<
     Record<string, ContextFileMetaEntry>
   >({});
-  const [selectedSymbol, setSelectedSymbol] = useState<SelectedSymbolEntry | null>(null);
+  const [selectedSymbol, setSelectedSymbol] =
+    useState<SelectedSymbolEntry | null>(null);
   const [symbolDialogOpen, setSymbolDialogOpen] = useState(false);
   const [symbolDialogLoading, setSymbolDialogLoading] = useState(false);
-  const [symbolDialogError, setSymbolDialogError] = useState<string | null>(null);
-  const [symbolDialogOriginalContent, setSymbolDialogOriginalContent] = useState("");
+  const [symbolDialogError, setSymbolDialogError] = useState<string | null>(
+    null
+  );
+  const [symbolDialogOriginalContent, setSymbolDialogOriginalContent] =
+    useState("");
   const [symbolDialogChecklistItems, setSymbolDialogChecklistItems] = useState<
     SymbolChecklistItem[]
   >([]);
@@ -899,15 +1649,13 @@ export function ModulesPanel({
                   signal: abortController.signal,
                 }
               ),
-              fetch(
-                `/api/obsiflow/context-files/meta?${params.toString()}`,
-                {
-                  signal: abortController.signal,
-                }
-              ),
+              fetch(`/api/obsiflow/context-files/meta?${params.toString()}`, {
+                signal: abortController.signal,
+              }),
             ]);
-            const payload: ContextFileSymbolsResponse =
-              await symbolsResponse.json().catch(() => ({}));
+            const payload: ContextFileSymbolsResponse = await symbolsResponse
+              .json()
+              .catch(() => ({}));
             if (!symbolsResponse.ok || !payload?.ok) {
               const message =
                 payload?.error ?? "Impossible de charger les symboles.";
@@ -923,8 +1671,9 @@ export function ModulesPanel({
                 documented: true,
               })),
             };
-            const metaPayload: ContextFileMetaResponse =
-              await metaResponse.json().catch(() => ({}));
+            const metaPayload: ContextFileMetaResponse = await metaResponse
+              .json()
+              .catch(() => ({}));
             setContextFileAnalysisState((previous) => {
               if (previous[contextFileId]) {
                 return previous;
@@ -1004,12 +1753,12 @@ export function ModulesPanel({
                 signal: abortController.signal,
               }
             );
-            const metaPayload: ContextFileMetaResponse =
-              await metaResponse.json().catch(() => ({}));
+            const metaPayload: ContextFileMetaResponse = await metaResponse
+              .json()
+              .catch(() => ({}));
             if (!metaResponse.ok || !metaPayload?.ok) {
               const message =
-                metaPayload?.error ??
-                "Impossible de charger les métadonnées.";
+                metaPayload?.error ?? "Impossible de charger les métadonnées.";
               throw new Error(message);
             }
             setContextFileMetaState((previous) => ({
@@ -1094,14 +1843,13 @@ export function ModulesPanel({
           messageParts.push("Fichier créé");
         }
         if (stats) {
-          
           if ((stats.functionsAdded ?? 0) > 0) {
             const count = stats.functionsAdded;
             messageParts.push(`+${count} fonction${count > 1 ? "s" : ""}`);
           }
           if ((stats.constantsAdded ?? 0) > 0) {
             const count = stats.constantsAdded;
-            
+
             messageParts.push(`+${count} constante${count > 1 ? "s" : ""}`);
           }
         }
@@ -1409,11 +2157,7 @@ export function ModulesPanel({
   ]);
   const flushAutoSave = useCallback(async () => {
     clearAutoSaveTimeout();
-    if (
-      !selectedSymbol ||
-      !currentSymbolSaveOptions.autoSave ||
-      !isDirty
-    ) {
+    if (!selectedSymbol || !currentSymbolSaveOptions.autoSave || !isDirty) {
       return true;
     }
     const success = await persistSymbolDialogContent();
@@ -1516,7 +2260,11 @@ export function ModulesPanel({
           setSymbolDialogDocumented(Boolean(payload.exists));
           setSymbolDialogContentLocation(payload.location ?? "none");
           if (payload.exists) {
-            markSymbolDocumentation(selection.contextFileId, selection.name, true);
+            markSymbolDocumentation(
+              selection.contextFileId,
+              selection.name,
+              true
+            );
           }
           setSelectedSymbol((previous) => {
             if (
@@ -1645,8 +2393,7 @@ export function ModulesPanel({
         .json()
         .catch(() => ({}));
       if (!response.ok || !payload?.ok) {
-        const message =
-          payload?.error ?? "Impossible d'ouvrir le ContextFile.";
+        const message = payload?.error ?? "Impossible d'ouvrir le ContextFile.";
         throw new Error(message);
       }
     } catch (error) {
@@ -1673,9 +2420,7 @@ export function ModulesPanel({
   const handleSymbolChecklistLabelChange = useCallback(
     (itemId: string, label: string) => {
       setSymbolDialogChecklistItems((items) =>
-        items.map((item) =>
-          item.id === itemId ? { ...item, label } : item
-        )
+        items.map((item) => (item.id === itemId ? { ...item, label } : item))
       );
       handleSymbolContentDirty();
     },
@@ -1828,7 +2573,6 @@ export function ModulesPanel({
     }
   };
 
-
   const renderChecklistItems = (
     moduleEntry: ChecklistModule,
     isInsideActiveModule: boolean
@@ -1962,6 +2706,7 @@ export function ModulesPanel({
             }}
             dateAnnotations={dateAnnotations}
             onDateTokenClick={onDateTokenClick}
+            projectId={projectId}
           />
           <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
             <button
@@ -2069,8 +2814,8 @@ export function ModulesPanel({
       ? symbolDialogContentLocation === "comments"
         ? "Section Comments"
         : symbolDialogContentLocation === "functions"
-          ? "Legacy (functions)"
-          : "Legacy (constants)"
+        ? "Legacy (functions)"
+        : "Legacy (constants)"
       : "";
   const symbolAutoSaveCheckboxId = selectedSymbol
     ? `${selectedSymbol.contextFileId}-${selectedSymbol.name}-autosave`
@@ -2145,16 +2890,18 @@ export function ModulesPanel({
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">Statut</span>
-                <div className="flex flex-col items-end text-right">
-                  <span className="font-medium">{symbolDialogStatusText}</span>
-                  {symbolDialogLocationText && (
-                    <span className="text-xs text-muted-foreground">
-                      {symbolDialogLocationText}
+                  <span className="text-muted-foreground">Statut</span>
+                  <div className="flex flex-col items-end text-right">
+                    <span className="font-medium">
+                      {symbolDialogStatusText}
                     </span>
-                  )}
+                    {symbolDialogLocationText && (
+                      <span className="text-xs text-muted-foreground">
+                        {symbolDialogLocationText}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Chemin</p>
                   <p className="font-mono text-xs wrap-break-word">
@@ -2284,7 +3031,9 @@ export function ModulesPanel({
                               type="button"
                               variant="ghost"
                               size="icon"
-                              onClick={() => handleSymbolChecklistRemove(item.id)}
+                              onClick={() =>
+                                handleSymbolChecklistRemove(item.id)
+                              }
                             >
                               <Trash2Icon className="h-4 w-4" />
                             </Button>
@@ -2760,7 +3509,9 @@ function ModuleCard({
               <InlineDateTextarea
                 placeholder="Ajoute du contenu..."
                 value={moduleEntry.config.content}
-                onChange={(nextValue) => onTextareaChange(moduleEntry.id, nextValue)}
+                onChange={(nextValue) =>
+                  onTextareaChange(moduleEntry.id, nextValue)
+                }
                 disabled={disabled}
                 context={{
                   field: "textarea",
@@ -2768,6 +3519,7 @@ function ModuleCard({
                 }}
                 dateAnnotations={dateAnnotations}
                 onDateTokenClick={onDateTokenClick}
+                projectId={projectId}
               />
             </div>
           )}
@@ -2888,15 +3640,21 @@ function ModuleCard({
                             // rien à afficher
                           } else if (analysisState.status === "success") {
                             messages.push(
-                              <p key="analysis-success" className="text-xs text-emerald-600">
+                              <p
+                                key="analysis-success"
+                                className="text-xs text-emerald-600"
+                              >
                                 {analysisState.message ?? "Prêt"}
                               </p>
                             );
-                          
-                            const functions = analysisState.symbols?.functions ?? [];
-                            const constants = analysisState.symbols?.constants ?? [];
+
+                            const functions =
+                              analysisState.symbols?.functions ?? [];
+                            const constants =
+                              analysisState.symbols?.constants ?? [];
                             const metaOrder =
-                              contextFileMetaState[file.contextFileId]?.order ?? [];
+                              contextFileMetaState[file.contextFileId]?.order ??
+                              [];
                             const orderedFunctions = sortByYamlOrder(
                               functions,
                               metaOrder
@@ -2905,10 +3663,16 @@ function ModuleCard({
                               constants,
                               metaOrder
                             );
-                          
-                            if (orderedFunctions.length > 0 || orderedConstants.length > 0) {
+
+                            if (
+                              orderedFunctions.length > 0 ||
+                              orderedConstants.length > 0
+                            ) {
                               messages.push(
-                                <div key="analysis-symbols" className="mt-2 space-y-2">
+                                <div
+                                  key="analysis-symbols"
+                                  className="mt-2 space-y-2"
+                                >
                                   {orderedFunctions.length > 0 && (
                                     <div className="space-y-1">
                                       <p className="text-xs font-medium text-muted-foreground">
@@ -2916,7 +3680,9 @@ function ModuleCard({
                                       </p>
                                       <div className="space-y-1">
                                         {orderedFunctions.map((fn) => {
-                                          const documented = Boolean(fn.documented);
+                                          const documented = Boolean(
+                                            fn.documented
+                                          );
                                           return (
                                             <button
                                               key={`fn-${fn.name}`}
@@ -2925,7 +3691,8 @@ function ModuleCard({
                                               disabled={disabled}
                                               onClick={() =>
                                                 onSymbolSelect?.({
-                                                  contextFileId: file.contextFileId,
+                                                  contextFileId:
+                                                    file.contextFileId,
                                                   kind: "function",
                                                   name: fn.name,
                                                   path: file.path,
@@ -2933,7 +3700,9 @@ function ModuleCard({
                                                 })
                                               }
                                             >
-                                              <span className="truncate">{fn.name}</span>
+                                              <span className="truncate">
+                                                {fn.name}
+                                              </span>
                                               <span className="text-[10px] uppercase text-muted-foreground">
                                                 {documented ? "Doc" : "Vide"}
                                               </span>
@@ -2951,7 +3720,9 @@ function ModuleCard({
                                       </p>
                                       <div className="space-y-1">
                                         {orderedConstants.map((c) => {
-                                          const documented = Boolean(c.documented);
+                                          const documented = Boolean(
+                                            c.documented
+                                          );
                                           return (
                                             <button
                                               key={`const-${c.name}`}
@@ -2960,7 +3731,8 @@ function ModuleCard({
                                               disabled={disabled}
                                               onClick={() =>
                                                 onSymbolSelect?.({
-                                                  contextFileId: file.contextFileId,
+                                                  contextFileId:
+                                                    file.contextFileId,
                                                   kind: "constant",
                                                   name: c.name,
                                                   path: file.path,
@@ -2968,7 +3740,9 @@ function ModuleCard({
                                                 })
                                               }
                                             >
-                                              <span className="truncate">{c.name}</span>
+                                              <span className="truncate">
+                                                {c.name}
+                                              </span>
                                               <span className="text-[10px] uppercase text-muted-foreground">
                                                 {documented ? "Doc" : "Vide"}
                                               </span>
@@ -2983,13 +3757,16 @@ function ModuleCard({
                             }
                           } else if (analysisState.status === "error") {
                             messages.push(
-                              <p key="analysis-error" className="text-xs text-destructive">
+                              <p
+                                key="analysis-error"
+                                className="text-xs text-destructive"
+                              >
                                 {analysisState.message ??
                                   "Impossible d'analyser le ContextFile."}
                               </p>
                             );
                           }
-                          
+
                           if (docState && docState.status !== "idle") {
                             messages.push(
                               <p

@@ -1,13 +1,5 @@
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -16,9 +8,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { ResourceDialogBase } from "@/app/resources/dialogs/ResourceDialogBase";
 import { format, parseISO } from "date-fns";
 import { CalendarIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DateRange } from "react-day-picker";
 
 export type DateType = "due" | "milestone" | "scheduled" | "range";
@@ -35,11 +28,13 @@ export type DateDialogValue = {
 type DateDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (value: DateDialogValue) => void;
+  onSubmit: (value: DateDialogValue) => Promise<void> | void;
   onDelete?: () => void;
   disabled?: boolean;
   title?: string;
   description?: string;
+  mode?: "create" | "edit";
+  error?: string | null;
   initialValue?: DateDialogValue;
 };
 
@@ -158,72 +153,118 @@ export function DateDialog({
   disabled,
   title,
   description,
+  mode,
+  error,
   initialValue,
 }: DateDialogProps) {
-  const [dateType, setDateType] = useState<DateType>("due");
-  const [date, setDate] = useState<Date>();
-  const [range, setRange] = useState<DateRange | undefined>(undefined);
-  const [time, setTime] = useState("");
-  const [label, setLabel] = useState("");
+  const [values, setValues] = useState<{
+    dateType: DateType;
+    date?: Date;
+    range?: DateRange;
+    time: string;
+    label: string;
+  }>({
+    dateType: "due",
+    date: undefined,
+    range: undefined,
+    time: "",
+    label: "",
+  });
 
   useEffect(() => {
     if (!open) return;
     const nextType = initialValue?.dateType ?? "due";
-    setDateType(nextType);
-    setDate(initialValue?.date ? isoToDate(initialValue.date) : undefined);
-    if (initialValue?.from || initialValue?.to) {
-      setRange({
+    setValues({
+      dateType: nextType,
+      date: initialValue?.date ? isoToDate(initialValue.date) : undefined,
+      range:
+        initialValue?.from || initialValue?.to
+          ? {
         from: initialValue?.from ? isoToDate(initialValue.from) : undefined,
         to: initialValue?.to ? isoToDate(initialValue.to) : undefined,
-      });
-    } else {
-      setRange(undefined);
-    }
-    setTime(initialValue?.time ?? "");
-    setLabel(initialValue?.label ?? "");
+      }
+          : undefined,
+      time: initialValue?.time ?? "",
+      label: initialValue?.label ?? "",
+    });
   }, [initialValue, open]);
 
-  const handleSubmit = () => {
-    const trimmedLabel = label.trim();
+  const submitLabel = useMemo(() => {
+    return DATE_TYPE_LABELS[values.dateType];
+  }, [values.dateType]);
 
-    if (dateType === "range") {
-      if (!range?.from || !range?.to) return;
-      onSubmit({
-        dateType,
-        from: format(range.from, "yyyy-MM-dd"),
-        to: format(range.to, "yyyy-MM-dd"),
+  const isSubmitDisabled =
+    disabled ||
+    (values.dateType === "range"
+      ? !values.range?.from || !values.range?.to
+      : !values.date);
+
+  const handleSubmit = async (nextValues: typeof values) => {
+    const trimmedLabel = nextValues.label.trim();
+
+    if (nextValues.dateType === "range") {
+      if (!nextValues.range?.from || !nextValues.range?.to) {
+        throw new Error("Selectionne une periode.");
+      }
+      await onSubmit({
+        dateType: nextValues.dateType,
+        from: format(nextValues.range.from, "yyyy-MM-dd"),
+        to: format(nextValues.range.to, "yyyy-MM-dd"),
         ...(trimmedLabel ? { label: trimmedLabel } : {}),
       });
       return;
     }
 
-    if (!date) return;
-    const trimmedTime = time.trim();
-    onSubmit({
-      dateType,
-      date: format(date, "yyyy-MM-dd"),
+    if (!nextValues.date) {
+      throw new Error("Selectionne une date.");
+    }
+    const trimmedTime = nextValues.time.trim();
+    await onSubmit({
+      dateType: nextValues.dateType,
+      date: format(nextValues.date, "yyyy-MM-dd"),
       ...(COMPLETE_TIME_REGEX.test(trimmedTime) ? { time: trimmedTime } : {}),
       ...(trimmedLabel ? { label: trimmedLabel } : {}),
     });
   };
 
-  const isSubmitDisabled =
-    disabled || (dateType === "range" ? !range?.from || !range?.to : !date);
+  const dialogMode = mode ?? "create";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[520px]">
-        <DialogHeader className="space-y-1">
-          <DialogTitle>{title ?? "Ajouter une date"}</DialogTitle>
-          <DialogDescription>{description ?? DEFAULT_DESCRIPTION}</DialogDescription>
-        </DialogHeader>
-
-        <div className="grid gap-5">
+    <ResourceDialogBase
+      open={open}
+      onOpenChange={onOpenChange}
+      mode={dialogMode}
+      title={title ?? "Ajouter une date"}
+      description={description ?? DEFAULT_DESCRIPTION}
+      initialValues={values}
+      values={values}
+      onValuesChange={setValues}
+      onSubmit={handleSubmit}
+      submitLabel={submitLabel}
+      isSubmitDisabled={isSubmitDisabled}
+      error={error}
+      footerStart={
+        onDelete ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onDelete}
+            disabled={disabled}
+            className="mr-auto"
+          >
+            Supprimer
+          </Button>
+        ) : null
+      }
+      renderBody={(bodyValues, setBodyValues) => (
+        <>
           <div className="grid gap-2">
             <Label>Type de date</Label>
             <RadioGroup
-              value={dateType}
-              onValueChange={(value) => setDateType(value as DateType)}
+              value={bodyValues.dateType}
+              onValueChange={(value) =>
+                setBodyValues({ ...bodyValues, dateType: value as DateType })
+              }
               className="grid grid-cols-2 gap-2"
             >
               <Label className="flex items-center gap-2 rounded-md border px-3 py-2 cursor-pointer">
@@ -245,7 +286,7 @@ export function DateDialog({
             </RadioGroup>
           </div>
 
-          {dateType !== "range" ? (
+          {bodyValues.dateType !== "range" ? (
             <div className="grid gap-3">
               <div className="grid gap-2">
                 <Label>Date</Label>
@@ -253,12 +294,16 @@ export function DateDialog({
                   <PopoverTrigger asChild>
                     <Button
                       variant="outline"
-                      data-empty={!date}
+                      data-empty={!bodyValues.date}
                       className="data-[empty=true]:text-muted-foreground justify-start text-left font-normal"
                       disabled={disabled}
                     >
                       <CalendarIcon />
-                      {date ? format(date, "PPP") : <span>Sélectionner une date</span>}
+                      {bodyValues.date ? (
+                        format(bodyValues.date, "PPP")
+                      ) : (
+                        <span>Sélectionner une date</span>
+                      )}
                     </Button>
                   </PopoverTrigger>
                   <PopoverContent
@@ -268,8 +313,10 @@ export function DateDialog({
                   >
                     <Calendar
                       mode="single"
-                      selected={date}
-                      onSelect={setDate}
+                      selected={bodyValues.date}
+                      onSelect={(nextDate) =>
+                        setBodyValues({ ...bodyValues, date: nextDate })
+                      }
                       initialFocus
                     />
                   </PopoverContent>
@@ -279,8 +326,10 @@ export function DateDialog({
               <div className="grid gap-2">
                 <Label>Heure (facultatif)</Label>
                 <TimeInput
-                  value={time}
-                  onChange={setTime}
+                  value={bodyValues.time}
+                  onChange={(nextTime) =>
+                    setBodyValues({ ...bodyValues, time: nextTime })
+                  }
                   placeholder="HH:mm"
                   disabled={disabled}
                 />
@@ -293,14 +342,15 @@ export function DateDialog({
                 <PopoverTrigger asChild>
                   <Button
                     variant="outline"
-                    data-empty={!range?.from || !range?.to}
+                    data-empty={!bodyValues.range?.from || !bodyValues.range?.to}
                     className="data-[empty=true]:text-muted-foreground justify-start text-left font-normal"
                     disabled={disabled}
                   >
                     <CalendarIcon />
-                    {range?.from && range?.to ? (
+                    {bodyValues.range?.from && bodyValues.range?.to ? (
                       <span>
-                        {format(range.from, "PPP")} → {format(range.to, "PPP")}
+                        {format(bodyValues.range.from, "PPP")} →{" "}
+                        {format(bodyValues.range.to, "PPP")}
                       </span>
                     ) : (
                       <span>Sélectionner une période</span>
@@ -314,15 +364,21 @@ export function DateDialog({
                 >
                   <Calendar
                     mode="range"
-                    selected={range}
-                    onSelect={(next) => setRange(next as DateRange | undefined)}
+                    selected={bodyValues.range}
+                    onSelect={(next) =>
+                      setBodyValues({
+                        ...bodyValues,
+                        range: next as DateRange | undefined,
+                      })
+                    }
                     numberOfMonths={2}
                     initialFocus
                   />
                 </PopoverContent>
               </Popover>
               <p className="text-xs text-muted-foreground">
-                Astuce : clique une première date pour le début, une seconde pour la fin.
+                Astuce : clique une première date pour le début, une seconde pour
+                la fin.
               </p>
             </div>
           )}
@@ -330,44 +386,27 @@ export function DateDialog({
           <div className="grid gap-2">
             <Label>Nom (facultatif)</Label>
             <Input
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="Ex: Livraison, Démo, Sprint 3…"
+              value={bodyValues.label}
+              onChange={(event) =>
+                setBodyValues({ ...bodyValues, label: event.target.value })
+              }
+              placeholder="Ex: Livraison, Démo, Sprint 3..."
               disabled={disabled}
             />
           </div>
 
           <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            {dateType === "due" &&
-              "Interprétation : échéance principale (pilotera l’état “en retard” sur le board)."}
-            {dateType === "milestone" &&
-              "Interprétation : jalon (date clé, affichage board/timeline)."}
-            {dateType === "range" && "Interprétation : période (début/fin)."}
-            {dateType === "scheduled" &&
-              "Interprétation : planifié / rendez-vous (peut inclure une heure)."}
+            {bodyValues.dateType === "due" &&
+              "Interpretation : echeance principale (pilotera l'etat “en retard” sur le board)."}
+            {bodyValues.dateType === "milestone" &&
+              "Interpretation : jalon (date cle, affichage board/timeline)."}
+            {bodyValues.dateType === "range" &&
+              "Interpretation : periode (debut/fin)."}
+            {bodyValues.dateType === "scheduled" &&
+              "Interpretation : planifie / rendez-vous (peut inclure une heure)."}
           </div>
-        </div>
-
-        <DialogFooter className="mt-2">
-          {onDelete && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onDelete}
-              disabled={disabled}
-              className="mr-auto"
-            >
-              Supprimer
-            </Button>
-          )}
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            Annuler
-          </Button>
-          <Button type="button" disabled={isSubmitDisabled} onClick={handleSubmit}>
-            {DATE_TYPE_LABELS[dateType]}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      )}
+    />
   );
 }
